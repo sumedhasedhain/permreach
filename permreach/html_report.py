@@ -135,7 +135,7 @@ def _finding(finding: dict[str, Any]) -> str:
         parts.append(f'<p class="soft">Runs unprompted in: {escape(names)}.{escape(condition)}</p>')
     if len(finding["examples"]) > 1:
         rows = [
-            [_code(e["call"]), escape(e["why"]), f'<a href="{escape(e["source"])}">Reference</a>']
+            [_code(e["call"]), _prose(e["why"]), f'<a href="{escape(e["source"])}">Reference</a>']
             for e in finding["examples"]
         ]
         table = _table(

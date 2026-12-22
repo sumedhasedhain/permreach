@@ -132,12 +132,13 @@ def decide(call: Call, cfg: Config, mode: str) -> Decision:
         key = "Writes" if is_write else "Reads"
         return Decision("deny", f"block{key}OutsideWorkingDirectories")
 
-    unattended = "deny" if mode == "dontAsk" else "ask"
+    unattended = "deny" if mode == "dontAsk" or cfg.flags.get("deny_prompts") else "ask"
     sandboxed = (
         cfg.flags.get("sandbox_auto_allow")
         and not ctx.windows
         and call.tool == "Bash"
         and mode != "auto"
+        and not any(matches(rule, call, ctx) for rule in cfg.excluded)
     )
     asks = [r for r in cfg.of_kind("ask") if not (sandboxed and r.tool == "Bash" and r.bare)]
     asked = first_match(asks, call, ctx)
@@ -248,24 +249,36 @@ def reach(rule: Rule, cfg: Config) -> tuple[list[tuple[Probe, Call]], bool]:
     return hits, stopped
 
 
-def _own_target(rule: Rule, ctx: Context) -> Call | None:
-    """A sample path taken from an Edit rule itself, when it lies outside the project."""
-    spec = rule.spec or ""
-    if rule.tool != "Edit" or rule.bare:
-        return None
-    target = spec.replace("**", "file").replace("*", "file")
+def own_call(rule: Rule) -> Call:
+    """A sample call taken from the rule itself, with a placeholder for each wildcard."""
+    spec = rule.spec
+    if rule.tool.startswith("mcp__"):
+        name = rule.tool.replace("*", "sample")
+        return Call(name if "__" in name[5:] else f"{name}__sample")
+    if rule.tool in SHELL_TOOLS:
+        return Call(rule.tool, command_pattern(spec or "*").replace("*", "sample"))
+    if rule.tool == "WebFetch":
+        return Call("WebFetch", (spec or "*").removeprefix("domain:").replace("*", "sample"))
+    if rule.tool not in EDIT_TOOLS and rule.tool not in READ_TOOLS:
+        return Call(rule.tool.replace("*", "sample"), spec or "")
+    target = "~/sample" if spec is None else spec.replace("**", "file").replace("*", "file")
     if target.startswith("//"):
         target = target[1:]
     elif target.startswith("/"):
-        if rule.scope != "user":
-            return None  # anchored in the project
-        target = f"~/.claude{target}"
-    if any(inside(resolve(target, ctx), base) for base in ctx.workdirs):
+        target = f"~/.claude{target}" if rule.scope == "user" else target[1:]
+    return Call(rule.tool, target)
+
+
+def _own_target(rule: Rule, ctx: Context) -> Call | None:
+    """The sample path of an Edit rule, when it lies outside the project."""
+    if rule.tool != "Edit" or rule.bare:
         return None
-    return Call("Edit", target)
+    call = own_call(rule)
+    outside = not any(inside(resolve(call.value, ctx), base) for base in ctx.workdirs)
+    return call if outside else None
 
 
-def _show(call: Call) -> str:
+def show(call: Call) -> str:
     return call.value if call.tool in SHELL_TOOLS else f"{call.tool} {call.value}"
 
 
@@ -364,10 +377,10 @@ def _grant(rule: Rule, hits: list[tuple[Probe, Call]], cfg: Config) -> Finding:
         scope=rule.scope,
         line=rule.line,
         subject=normalise(rule.raw),
-        detail=f"This rule approves `{_show(lead_call)}` without a prompt. {lead.why}{also}",
+        detail=f"This rule approves `{show(lead_call)}` without a prompt. {lead.why}{also}",
         source=lead.source,
         examples=[
-            {"category": category, "call": _show(call), "why": probe.why, "source": probe.source}
+            {"category": category, "call": show(call), "why": probe.why, "source": probe.source}
             for category, (probe, call) in examples.items()
         ],
         modes=open_modes(lead_call, cfg),
@@ -472,14 +485,19 @@ def _alternates(rule: Rule) -> list[tuple[str, str]]:
 
 def deny_gaps(cfg: Config) -> Iterator[Finding]:
     """Calls a deny rule is meant to stop, but which an allow rule still approves."""
+
+    def contained(call: Call) -> bool:
+        """In a strict sandbox, Read, Edit and WebFetch denies hold for every process."""
+        return bool(sandbox) and not any(matches(r, call, cfg.ctx) for r in cfg.excluded)
+
     denies = [r for r in cfg.of_kind("deny") if not r.dead and r.spec and not r.bare]
-    sandbox = cfg.flags.get("sandbox") and not cfg.ctx.windows
+    sandbox = cfg.flags.get("sandbox_strict") and not cfg.ctx.windows
     for rule in denies:
         spec = rule.spec or ""
         calls: list[tuple[Call, str]] = []
         if rule.tool == "Bash" and not spec.startswith("*"):
             calls = [(Call("Bash", alt), source) for alt, source in _alternates(rule)]
-        elif rule.tool == "WebFetch" and not sandbox:
+        elif rule.tool == "WebFetch":
             host = spec.removeprefix("domain:").replace("*", "www")
             calls = [(Call("Bash", f"curl https://{host}/"), CC + "permissions#read-only-commands")]
             if "*" not in spec:
@@ -487,19 +505,21 @@ def deny_gaps(cfg: Config) -> Iterator[Finding]:
         open_calls = [
             (call, source, d.rule)
             for call, source in calls
-            if (d := decide(call, cfg, "default")).outcome == "allow" and d.rule
+            if (d := decide(call, cfg, "default")).outcome == "allow"
+            and d.rule
+            and not (rule.tool == "WebFetch" and call.tool == "Bash" and contained(call))
         ]
         if open_calls:
             yield _gap(rule, open_calls, cfg)
 
-    if sandbox:
-        return  # Read and Edit deny rules also become operating system limits in the sandbox.
     paths = [r for r in denies if r.tool in ("Read", "Edit") and not (r.spec or "").startswith("!")]
     for allow in cfg.of_kind("allow") if paths else ():
         if allow.dead:
             continue
         for probe, call in reach(allow, cfg)[0]:
             if probe.category == EXEC and program(call.value.split()[0]) in INTERPRETERS:
+                if contained(call):
+                    continue
                 yield _file_gap(paths, allow, call, cfg)
                 return
 
@@ -509,7 +529,7 @@ def _gap(rule: Rule, open_calls: list[tuple[Call, str, Rule]], cfg: Config) -> F
     examples = [
         {
             "category": "deny-gap",
-            "call": _show(c),
+            "call": show(c),
             "why": f"Approved by {a.raw} in {a.file}.",
             "source": s,
         }
@@ -523,7 +543,7 @@ def _gap(rule: Rule, open_calls: list[tuple[Call, str, Rule]], cfg: Config) -> F
         rule.scope,
         rule.line,
         f"deny {normalise(rule.raw)}",
-        f"`{_show(call)}` does what this rule is meant to stop, but the rule does not match that "
+        f"`{show(call)}` does what this rule is meant to stop, but the rule does not match that "
         f"spelling, and the allow rule {allow.raw} in {allow.file} approves it.",
         source,
         examples=examples,
@@ -552,8 +572,8 @@ def _file_gap(paths: list[Rule], allow: Rule, call: Call, cfg: Config) -> Findin
         CC + "permissions#what-read-and-edit-rules-cover",
         modes=open_modes(call, cfg),
         condition=_condition(allow),
-        advice=f"Narrow {allow.raw}, or enable the sandbox, which applies these rules to every "
-        "process a command starts.",
+        advice=f"Narrow {allow.raw}, or enable the sandbox with allowUnsandboxedCommands set to "
+        "false, which applies these rules to every process a command starts.",
     )
 
 
@@ -840,6 +860,12 @@ def analyze(cfg: Config, extra: list[Finding], platform: str) -> dict[str, Any]:
         notes.append(
             "The sandbox is enabled. Where it can start, it limits what shell commands can write "
             "and which hosts they reach, whatever the rules below allow."
+            + (
+                ""
+                if cfg.flags["sandbox_strict"]
+                else " It is not strict: file limits are off, or Claude can retry a command outside "
+                "it, and an allow rule approves that retry without a prompt."
+            )
             + (" It does not run on native Windows." if cfg.ctx.windows else "")
         )
     counts = {level: sum(f.severity == level for f in findings) for level in SEVERITIES}
@@ -852,6 +878,8 @@ def analyze(cfg: Config, extra: list[Finding], platform: str) -> dict[str, Any]:
         "mode": {"name": cfg.mode, "reason": cfg.mode_reason},
         "summary": counts,
         "reach": reach_table(cfg),
+        "settings": cfg.flags,
+        "directories": sorted({entry for _, _, _, entry in cfg.directories}),
         "findings": [finding_dict(f) for f in findings],
         "rules": inventory,
         "servers": [

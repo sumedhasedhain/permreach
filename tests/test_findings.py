@@ -183,7 +183,15 @@ def test_file_deny_rules_and_scripts(tmp_path: Path) -> None:
     base = rules(["Bash(python *)"], ["Read(./.env)", "Edit(/infra/**)"])
     [gap] = found(scan(tmp_path, {USER: base}), "deny-gap")
     assert "Read(./.env), Edit(/infra/**)" in gap["title"]
-    sandboxed = base | {"sandbox": {"enabled": True}}
+    # By default an allow rule also approves a retry outside the sandbox.
+    assert found(scan(tmp_path / "d", {USER: base | {"sandbox": {"enabled": True}}}), "deny-gap")
+    strict = {"enabled": True, "allowUnsandboxedCommands": False}
+    sandboxed = base | {"sandbox": strict}
+    for name, hole in (
+        ("e", {"filesystem": {"disabled": True}}),
+        ("f", {"excludedCommands": ["python *"]}),
+    ):
+        assert found(scan(tmp_path / name, {USER: base | {"sandbox": strict | hole}}), "deny-gap")
     assert not found(scan(tmp_path / "b", {USER: sandboxed}), "deny-gap")
     # The sandbox does not run on native Windows.
     assert found(scan(tmp_path / "c", {USER: sandboxed}, windows=True), "deny-gap")
@@ -320,6 +328,19 @@ def test_sandbox_auto_allow(tmp_path: Path) -> None:
     assert outcome(cfg, "Bash", "rm x", "default") == "deny"
     assert outcome(cfg, "Bash", "make", "auto") == "ask"
     assert outcome(load(tmp_path, files, windows=True), "Bash", "make", "default") == "ask"
+    box["sandbox"]["excludedCommands"] = ["docker *"]  # type: ignore[assignment]
+    cfg = load(tmp_path, {USER: box})
+    assert outcome(cfg, "Bash", "make", "default") == "allow"
+    assert outcome(cfg, "Bash", "docker ps", "default") == "ask"
+
+
+def test_deny_instead_of_prompting(tmp_path: Path) -> None:
+    keys = {"denyInsteadOfPrompting": True}
+    cfg = load(tmp_path, {USER: rules(["Bash(ls)"], [], ["Bash(make)"], **keys)})
+    assert outcome(cfg, "Bash", "x", "default") == outcome(cfg, "Bash", "make", "auto") == "deny"
+    assert outcome(cfg, "Bash", "ls", "default") == "allow"
+    # A repository cannot set it.
+    assert outcome(load(tmp_path / "b", {PROJECT: rules(**keys)}), "Bash", "x", "default") == "ask"
 
 
 # --- the catalogue ---

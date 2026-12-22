@@ -1,6 +1,6 @@
 # Semantics and sources
 
-Every rule of behaviour below comes from the official Claude Code documentation, read on 2026-12-22. Each row names the test that holds permreach to it. Links are relative to <https://code.claude.com/docs/en/>. permreach was checked against this text, not against a running copy of Claude Code; if the product and its documentation differ, permreach follows the documentation.
+Every rule of behaviour below comes from the official Claude Code documentation, read on 2026-12-22. Each row names the test that holds permreach to it. permreach was checked against this text, not against a running copy of Claude Code; if the product and its documentation differ, permreach follows the documentation.
 
 ## Which rule wins
 
@@ -49,8 +49,10 @@ Every rule of behaviour below comes from the official Claude Code documentation,
 | --- | --- | --- |
 | Auto mode suspends broad shell allow rules and lets a classifier decide instead. | [permission-modes](https://code.claude.com/docs/en/permission-modes#how-auto-mode-evaluates-actions) | `test_every_category_of_a_bare_bash_rule_is_listed` |
 | Accept edits mode also approves `mkdir`, `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed` inside the working directories. | [permission-modes](https://code.claude.com/docs/en/permission-modes#auto-approve-file-edits-with-acceptedits-mode) | `test_accept_edits_covers_file_commands_in_the_project` |
-| Don't ask mode denies what would have prompted. Deny and ask rules still hold in bypass mode. | [permission-modes](https://code.claude.com/docs/en/permission-modes#allow-only-pre-approved-tools-with-dontask-mode) | `test_ask_beats_a_more_specific_allow`, `test_defaults_without_any_rule` |
+| Don't ask mode denies what would have prompted. Deny and ask rules still hold in bypass mode. | [dontAsk](https://code.claude.com/docs/en/permission-modes#allow-only-pre-approved-tools-with-dontask-mode), [bypassPermissions](https://code.claude.com/docs/en/permission-modes#skip-all-checks-with-bypasspermissions-mode) | `test_ask_beats_a_more_specific_allow`, `test_defaults_without_any_rule` |
 | With the sandbox and its auto-allow on, Bash runs unprompted unless a deny or a scoped ask rule matches. Native Windows has no sandbox. | [sandbox-reference](https://code.claude.com/docs/en/sandbox-reference#approvals-while-sandboxing-is-on) | `test_sandbox_auto_allow` |
+| Read and Edit deny rules also limit every process in the sandbox, but by default an allow rule approves a retry outside it. permreach relies on the sandbox only when `allowUnsandboxedCommands` is `false`, file isolation is on, and `excludedCommands` does not name the command. | [sandbox-setup](https://code.claude.com/docs/en/sandbox-setup#turn-off-the-retry-with-strict-sandbox-mode), [settings-reference](https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands) | `test_file_deny_rules_and_scripts` |
+| `denyInsteadOfPrompting` in user or managed settings denies what would have prompted. | [settings-reference](https://code.claude.com/docs/en/settings-reference#permissions-denyinsteadofprompting) | `test_deny_instead_of_prompting` |
 
 ## Assumptions where the documentation is silent or open-ended
 

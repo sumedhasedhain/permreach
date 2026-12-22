@@ -15,7 +15,7 @@ import pytest
 from examples.make_demo import FAKE_TOKEN, FILES
 from permreach.html_report import to_html
 from permreach.report import diff, to_json, to_sarif, to_text
-from tests.helpers import MCP, PROJECT, REPO, USER, cli, rules, scan, write_tree
+from tests.helpers import LOCAL, MCP, PROJECT, REPO, USER, cli, rules, scan, write_tree
 
 FORMATS = ("text", "json", "sarif", "html")
 
@@ -119,7 +119,7 @@ def test_fail_on(demo: Path, tmp_path: Path) -> None:
 @pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
 def test_no_format_shows_a_secret_or_a_real_path(tmp_path: Path, windows: bool) -> None:
     report = scan(tmp_path, FILES, windows)
-    old = scan(tmp_path / "b", {})
+    old = scan(tmp_path / "b", {}, windows)
     outputs = [to_text(report), to_json(report), to_sarif(report), to_html(report)]
     outputs.append(json.dumps(diff(old, report)))
     for text in outputs:
@@ -207,6 +207,104 @@ def test_removing_a_deny_rule_widens_reach(tmp_path: Path) -> None:
     old = scan(tmp_path / "a", {USER: rules(["Bash(rm *)"], ["Bash(rm *)"])})
     new = scan(tmp_path / "b", {USER: rules(["Bash(rm *)"])})
     assert diff(old, new)["widened"]
+
+
+QUIET = rules(["Bash(npm test)"], ["Read(./secrets/**)"], ["Bash(make deploy)"], defaultMode="plan")
+
+
+def server(command: str) -> dict[str, Any]:
+    return {"mcpServers": {"s": {"command": command}}}
+
+
+@pytest.mark.parametrize(
+    ("change", "text"),
+    [
+        ({PROJECT: rules(["Bash(sometool *)"])}, "`sometool sample` asks -> runs"),
+        ({PROJECT: rules(["mcp__issues__close"])}, "mcp__issues__close"),
+        ({PROJECT: rules(["WebFetch(domain:example.com)"])}, "example.com"),
+        ({PROJECT: rules(["Edit(/src/**)"])}, "`Edit src/file` asks -> runs"),
+        ({PROJECT: rules(additionalDirectories=["../docs"])}, "additional directory ../docs"),
+        ({LOCAL: rules(defaultMode="acceptEdits")}, "start mode Plan -> Accept edits"),
+        ({MCP: server("issue-server")}, "MCP server s: issue-server"),
+        (
+            {PROJECT: {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "make x"}]}]}}},
+            "Stop (*) runs: make x",
+        ),
+        (
+            {USER: QUIET | {"permissions": QUIET["permissions"] | {"deny": []}}},
+            "`Read ./secrets/file` blocked -> runs",
+        ),
+        (
+            {USER: QUIET | {"permissions": QUIET["permissions"] | {"ask": []}}},
+            "`make deploy` asks -> classifier",
+        ),
+    ],
+)
+def test_changes_without_a_finding_still_widen_reach(
+    tmp_path: Path, change: dict[str, Any], text: str
+) -> None:
+    old = scan(tmp_path / "a", {USER: QUIET})
+    new = scan(tmp_path / "b", {USER: QUIET} | change)
+    assert old["findings"] == new["findings"] == []
+    result = diff(old, new)
+    assert text in "\n".join(result["widened"])
+    back = diff(new, old)
+    assert not back["widened"] and back["narrowed"]
+
+
+def test_switching_protection_off_widens_reach(tmp_path: Path) -> None:
+    box = {"sandbox": {"enabled": True, "allowUnsandboxedCommands": False}}
+    keys = {
+        "disableAutoMode": "disable",
+        "disableBypassPermissionsMode": "disable",
+        "denyInsteadOfPrompting": True,
+        "blockWritesOutsideWorkingDirectories": True,
+        "blockReadsOutsideWorkingDirectories": True,
+        "defaultMode": "plan",
+    }
+    old = scan(tmp_path / "a", {USER: rules(**keys) | box})
+    new = scan(tmp_path / "b", {USER: rules(defaultMode="plan")})
+    assert sum(entry.endswith(" is off") for entry in diff(old, new)["widened"]) == 7
+    assert not diff(new, old)["widened"]
+
+
+def test_approving_a_server_in_advance_widens_reach(tmp_path: Path) -> None:
+    old = scan(tmp_path / "a", {MCP: server("x")})
+    new = scan(tmp_path / "b", {MCP: server("x"), LOCAL: {"enabledMcpjsonServers": ["s"]}})
+    assert "MCP server s: x (now starts without a question)" in diff(old, new)["widened"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (["Bash(git *)"], ["Bash(git status *)"]),
+        (["Bash(python:*)"], ["Bash(python -m pytest)", "Bash(python -m ruff check .)"]),
+        (["Bash"], ["Bash(npm test)"]),
+        (["Edit"], ["Edit(/src/**)"]),
+        (["WebFetch"], ["WebFetch(domain:docs.python.org)"]),
+        (["mcp__a"], ["mcp__a__get"]),
+    ],
+)
+def test_following_the_advice_is_not_wider(
+    tmp_path: Path, before: list[str], after: list[str]
+) -> None:
+    result = diff(
+        scan(tmp_path / "a", {USER: rules(before)}), scan(tmp_path / "b", {USER: rules(after)})
+    )
+    assert not result["widened"] and result["narrowed"]
+
+
+def test_moving_a_rule_to_another_file_is_not_wider(tmp_path: Path) -> None:
+    old = scan(tmp_path / "a", {USER: rules(["Bash(sometool *)"])})
+    new = scan(tmp_path / "b", {PROJECT: rules(["Bash(sometool *)"])})
+    assert not diff(old, new)["widened"]
+
+
+def test_reports_for_different_platforms_are_not_compared(tmp_path: Path) -> None:
+    a = save(tmp_path / "a.json", scan(tmp_path / "a", {}))
+    b = save(tmp_path / "b.json", scan(tmp_path / "b", {}, windows=True))
+    result = cli("diff", a, b)
+    assert result.returncode == 2 and "--platform" in result.stderr
 
 
 def test_equal_spellings_are_not_a_change(tmp_path: Path) -> None:

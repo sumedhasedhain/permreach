@@ -1,6 +1,6 @@
 # permreach
 
-permreach shows what an AI coding agent's permission settings actually allow. It reads Claude Code settings, tries about 90 concrete sample calls against the merged rules, and reports which ones run without asking.
+permreach shows what an AI coding agent's permission settings actually allow. It reads Claude Code settings, tries almost 100 concrete sample calls against the merged rules, and reports which ones run without asking.
 
 Permission rules look narrower than they are. `Bash(git *)` reads like "let it use git", but it also approves `git -c core.fsmonitor=any-program diff`, which starts any program. A deny rule for `git push` does not stop `git -C . push`. The rules come from up to four places, and they behave differently in each permission mode.
 
@@ -67,7 +67,7 @@ Commit a snapshot of the project's settings. Make it in a fresh clone, because a
 python -m permreach scan --project . --platform posix --format json -o permissions.json
 ```
 
-In CI, scan again and compare. `diff` exits with 1 when the new settings reach further:
+In CI, scan again and compare. `diff` exits with 1 when the new settings reach further: a rule that lets more through, a removed deny or ask rule, a new MCP server, hook or directory, a looser start mode, or a protection that was switched off.
 
 ```
 python -m permreach scan --project . --platform posix --format json -o new.json
@@ -97,6 +97,7 @@ Each allow rule is tested with concrete calls, and every call goes through the w
 
 - The sample calls are a finite list. "No known risky call" does not mean safe.
 - Behaviour follows the Claude Code documentation as read on 2026-12-22. It has not been compared with a running copy.
+- Auto mode suspends broad allow rules, but the documentation lists them only as examples. The Auto column can show "runs" for a rule that Claude Code suspends too.
 - Policy from the claude.ai admin console, MDM profiles and the Windows registry is not read. Neither are command-line flags, plugins, skills and subagent definitions.
 - Symbolic links, redirections and compound commands are not modelled.
 - A secret with an unknown shape in a field with an ordinary name is not recognised, so look through a report before you share it.

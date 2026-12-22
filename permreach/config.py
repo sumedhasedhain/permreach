@@ -56,6 +56,14 @@ _CONTEXT_RE = [
     ("credential argument", re.compile(rf"\b{_NAME}\s*[=:]\s*{_VALUE}", re.I)),
     ("credential argument", re.compile(rf"(?<!\w)--?{_NAME}\s+(?!-){_VALUE}", re.I)),
 ]
+# A webhook address or a hosted MCP address is itself the credential.
+_URL = re.compile(r"\b[a-z][a-z+]{1,9}://[^\s'\"<>|;]+", re.I)
+_HOOK_URL = re.compile(
+    r"(?<=hooks\.slack\.com/)[^?#]+|(?<=/api/webhooks/)[^?#]+|(?<=\.webhook\.office\.com/)[^?#]+",
+    re.I,
+)
+_URL_PART = re.compile(r"(?<=[/=])[\w:=~%+-]{16,}(?=$|[/?#&,)])")
+_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _REFERENCE = re.compile(
     r"^(?:(?:Bearer|Basic|Token)\s+)?"
     r"(?:\$\{?\w+(?::-)?\}?|\$\(.*|\$env:\w+|%\w+%|\{env:\w+\}|<[^>]*>|\[masked: .*)$",
@@ -66,6 +74,28 @@ _REFERENCE = re.compile(
 def _is_literal(value: str) -> bool:
     """False for ${VAR}, $(command) and other references that hold no secret themselves."""
     return bool(value) and not _REFERENCE.match(value.strip().strip("'\""))
+
+
+def _opaque(part: str) -> bool:
+    """A generated value rather than a readable name such as my-long-project-name-2026."""
+    mixed = all(re.search(group, part) for group in ("[a-z]", "[A-Z]", "[0-9]"))
+    runs = re.split(r"[^A-Za-z0-9]", part)
+    long = any(len(r) >= 32 or (len(r) >= 16 and re.search(r"\d", r)) for r in runs)
+    return bool(mixed or long or _UUID.search(part))
+
+
+def _mask_url(url: str, kinds: list[str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        if not _opaque(match[0]):
+            return match[0]
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", match[0]):
+            return "[masked: hash in a URL]"  # most often a commit, so not reported as a secret
+        kinds.append("secret in a URL")
+        return "[masked: secret in a URL]"
+
+    url, count = _HOOK_URL.subn("[masked: webhook address]", url)
+    kinds += ["webhook address"] * count
+    return url if count else _URL_PART.sub(replace, url)
 
 
 def mask(text: str) -> tuple[str, list[str]]:
@@ -84,7 +114,7 @@ def mask(text: str) -> tuple[str, list[str]]:
             return f"{match[0][:start]}[masked: {kind}]{match[0][end:]}"
 
         text = regex.sub(replace, text)
-    return text, kinds
+    return _URL.sub(lambda m: _mask_url(m[0], kinds), text), kinds
 
 
 def visible(text: str) -> str:
@@ -211,6 +241,7 @@ class Config:
     mode_reason: str = ""
     ignored_modes: list[tuple[str, str, int, str]] = field(default_factory=list)
     flags: dict[str, bool] = field(default_factory=dict)
+    excluded: list[Rule] = field(default_factory=list)  # commands that run outside the sandbox
     notes: list[str] = field(default_factory=list)
 
     def of_kind(self, kind: str) -> list[Rule]:
@@ -418,16 +449,30 @@ def _load_mode(cfg: Config, docs: list[Document]) -> None:
         break
 
     sandbox = _scalar(docs, "sandbox", "enabled")[0] is True
+    admin = [doc for doc in docs if doc.scope in ("user", "managed")]
+    # Unless retries outside the sandbox are off, an allow rule approves them without a prompt.
+    strict = _scalar(docs, "sandbox", "allowUnsandboxedCommands")[0] is False or any(
+        _scalar([doc], "sandbox", "allowUnsandboxedCommands")[0] is False for doc in admin
+    )
+    cfg.excluded = [
+        parse_rule(f"Bash({command})", "allow", doc.scope, doc.label)
+        for doc in docs
+        for command in _strings(_dict(doc.data.get("sandbox")).get("excludedCommands"))
+    ]
     cfg.flags = {
         "bypass_disabled": no_bypass,
         "auto_disabled": no_auto,
         "block_reads": _any_true(docs, "permissions", "blockReadsOutsideWorkingDirectories"),
         "block_writes": _any_true(docs, "permissions", "blockWritesOutsideWorkingDirectories"),
         "sandbox": sandbox,
+        "sandbox_strict": sandbox
+        and strict
+        and not _any_true(admin, "sandbox", "filesystem", "disabled"),
+        "deny_prompts": _any_true(admin, "permissions", "denyInsteadOfPrompting"),
         "sandbox_auto_allow": sandbox
         and _scalar(docs, "sandbox", "autoAllowBashIfSandboxed")[0] is True,
         "classify_all_shell": _any_true(
-            [doc for doc in docs if doc.scope in ("user", "managed")],
+            admin,
             "autoMode",
             "classifyAllShell",
         ),

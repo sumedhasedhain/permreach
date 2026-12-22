@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,8 @@ import pytest
 
 from permreach.analyze import decide
 from permreach.config import mask, visible
+from permreach.html_report import to_html
+from permreach.report import diff, diff_text, to_json, to_sarif, to_text
 from permreach.rules import Call
 from tests.helpers import LOCAL, MANAGED, MCP, PROJECT, STATE, USER, found, load, rules, scan
 
@@ -223,6 +226,53 @@ def test_secrets_never_leave_the_loader(tmp_path: Path, canary: str) -> None:
         "url",
     ):
         assert place in wheres, place
+
+
+OPAQUE = "aB3" * 8
+URLS = [
+    "https://hooks.slack.com/" + "services/T00000001/B00000002/" + OPAQUE,
+    "https://discord.com/" + "api/webhooks/123456789012345678/" + "x-Y_z9" * 11,
+    "https://mcp.x.test/s/" + OPAQUE + "/mcp",
+    "https://mcp.x.test/s/" + "deadbeef-0000-4000-8000-" + "00c0ffee0000" + "/mcp",
+    "https://api.x.test/run?code=" + OPAQUE + "&v=1",
+    "https://api.x.test/bot123456789:" + "AA" + OPAQUE + "/send",
+]
+
+
+@pytest.mark.parametrize("url", URLS)
+def test_credentials_inside_an_address(tmp_path: Path, url: str) -> None:
+    hooks = [{"type": "http", "url": url}, {"type": "command", "command": f"curl -d @- '{url}'"}]
+    files = {
+        USER: {"hooks": {"Stop": [{"hooks": hooks}]}} | rules([f"Bash(curl {url})"]),
+        MCP: {"mcpServers": {"s": {"type": "http", "url": url}}},
+        "home/.codex/config.toml": f'[mcp_servers.c]\nurl = "{url}"\n',
+    }
+    report = scan(tmp_path, files)
+    changes = diff(scan(tmp_path / "b", {}), report)
+    texts = [f(report) for f in (to_text, to_json, to_sarif, to_html)]
+    path = url.split("/", 3)[3]
+    secret = max(re.split(r"[/?&=]", path), key=len)
+    for text in [*texts, json.dumps(changes), diff_text(changes)]:
+        assert secret not in text and "T00000001" not in text
+    assert len(found(report, "secret-in-config")) == 5
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.githubcopilot.com/mcp/",
+        "https://x.test/my-long-project-name-2026-documentation/index.html",
+        "https://x.test/releases/download/v1.2.3/tool-v1.2.3-linux-x86_64.tar.gz",
+        "https://${HOST}/mcp",
+    ],
+)
+def test_ordinary_addresses_are_left_alone(url: str) -> None:
+    assert mask(f"curl {url} -o x") == (f"curl {url} -o x", [])
+
+
+def test_a_commit_hash_is_masked_but_not_reported() -> None:
+    masked, kinds = mask("curl https://x.test/" + "0a1b2c3d" * 5 + "/install.sh")
+    assert "0a1b" not in masked and kinds == []
 
 
 @pytest.mark.parametrize(

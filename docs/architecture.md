@@ -22,6 +22,8 @@ The same function checks permreach's own advice. A suggested rule is shown only 
 
 `deny_gaps` runs the idea the other way: it takes a deny rule, respells the command in the ways the documentation says the rule misses, and reports the respellings that some allow rule approves.
 
+`diff` uses it a third time. It rebuilds both rule sets from the saved reports, takes a sample call from each rule that was added or removed, and compares the two decisions. New servers, hooks and directories, a looser start mode, and protections that were switched off also count as wider.
+
 ## Decisions
 
 - **Secrets are masked while loading.** `config.py` replaces credential values before anything else sees them, so no output format can leak one.
