@@ -149,4 +149,6 @@ NOTES AND LIMITS
     compared.
   - What a hook or an MCP server does internally is not analysed.
   - A rule with no known risky call is not proven safe. The catalogue of sample calls is finite.
+  - Test runners and named scripts, such as pytest and npm test, are not reported, although they
+    run project code that the agent can edit.
   - Values that look like credentials are masked. The detection is a heuristic and can miss some.

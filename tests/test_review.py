@@ -47,7 +47,7 @@ BROAD = {
         timeout 60 python *|PYTHONPATH=. python *|NODE_ENV=test node *|env FOO=1 *|env FOO=1 node *|
         eval *|exec *|source *|. *|dash *|ksh *|fish *|busybox *|bun *|tsx *|ts-node *|
         pip install *|pip *|pipx run *|poetry run *|podman *|doas *|su *|parallel *|osascript *|
-        wsl *|time *|nice *|bun x *|npm i *|npm install lodash *|pnpm add *|yarn add *""",
+        FOO=1 *|A=1 B=2 *|timeout 60 *|wsl *|time *|nice *|bun x *|npm i *|npm install lodash *|pnpm add *|yarn add *""",
     DESTROY: "rm -f *|rm -r *|rm build/x *|sudo rm *|mv *|dd *|git push origin *|git -C /a push *",
     WRITE: "curl -s *|curl -sS *|curl -X POST *|curl https://x.test/ *|tee *|sed *|cp a *",
 }
@@ -60,7 +60,14 @@ CASES = [
 
 @pytest.mark.parametrize(
     ("rule", "kind"),
-    [*CASES, ("PowerShell(& *)", EXEC), ("NotebookEdit", WRITE), ("Grep", "secret-read")],
+    [
+        *CASES,
+        ("PowerShell(& *)", EXEC),
+        ("NotebookEdit", WRITE),
+        ("Grep", "secret-read"),
+        ("Bash(diff *)", "secret-read"),
+        ("Bash(diff a *)", "secret-read"),
+    ],
 )
 def test_broad_grants_are_found(tmp_path: Path, rule: str, kind: str) -> None:
     [finding] = scan(tmp_path, {PROJECT: rules([rule])})["findings"]
@@ -114,6 +121,24 @@ def test_an_exact_command_is_listed_as_not_assessed(tmp_path: Path) -> None:
     for render in FORMATS:
         assert "No risky call found. 1 exact command was not assessed." in plain(render(report))
     assert "Bash(./deploy now)" in to_text(report)
+
+
+@pytest.mark.parametrize(
+    ("files", "status"),
+    [
+        ({PROJECT: rules(["Bash(foo *)", "Bash(foo bar *)"])}, "not assessed"),
+        ({USER: rules(["Bash(foo *)"]), PROJECT: rules(["Bash(foo *)"])}, "not assessed"),
+        ({USER: rules(["mcp__a__*"]), PROJECT: rules(["mcp__a__*"])}, "whole MCP server"),
+        ({USER: rules(["mcp__a__*", "mcp__a__delete_*"])}, "several MCP tools"),
+    ],
+)
+def test_a_second_allow_rule_contains_nothing(
+    tmp_path: Path, files: dict[str, Any], status: str
+) -> None:
+    report = scan(tmp_path, files)
+    assert len(report["findings"]) == 2
+    assert status in {rule["status"] for rule in report["rules"]}
+    assert "contained by deny or ask rules" not in to_json(report)
 
 
 # --- the headline ---

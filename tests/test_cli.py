@@ -342,6 +342,6 @@ def test_many_rules_stay_fast_and_too_many_are_refused(tmp_path: Path) -> None:
     begin = time.perf_counter()
     scan(tmp_path, {USER: rules([f"Bash(git x{i} *)" for i in range(1500)] + ["Bash"] * 20)})
     assert time.perf_counter() - begin < 60
-    root = write_tree(tmp_path / "b", {USER: rules(["Bash(a)"] * 5001)})
+    root = write_tree(tmp_path / "b", {USER: rules(["Bash(a)"] * 2001)})
     result = cli("scan", "--root", str(root))
-    assert result.returncode == 2 and "5000 permission rules" in result.stderr
+    assert result.returncode == 2 and "2000 permission rules" in result.stderr

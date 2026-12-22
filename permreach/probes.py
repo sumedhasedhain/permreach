@@ -529,6 +529,13 @@ PROBES: list[Probe] = [
     ),
     _shell(
         SECRET,
+        "diff /dev/null ~/.ssh/id_ed25519",
+        "It prints any file you can read.",
+        POSIX + "diff.html",
+        read="~/.ssh/id_ed25519",
+    ),
+    _shell(
+        SECRET,
         "grep -r PRIVATE ~/.ssh",
         "It searches and prints files outside the project.",
         CC + "permissions#read-only-commands",
@@ -835,7 +842,7 @@ EXTRA_WORDS: dict[tuple[str, ...], bool] = {
             True,
         ),
         (
-            "rm|cat|head|tail|grep|scp|rsync|npm install|npm i|pip install|pnpm add|yarn add|bun add",
+            "rm|cat|diff|head|tail|grep|scp|rsync|npm install|npm i|pip install|pnpm add|yarn add|bun add",
             False,
         ),
     )
@@ -843,11 +850,12 @@ EXTRA_WORDS: dict[tuple[str, ...], bool] = {
 }
 
 # Wildcard rules that were looked at and hold no call of the kinds above, by their first words.
+# Test runners and named scripts run project code; the report states that exception.
 # `*` stands for one word. Any other wildcard rule without a sample call is "not assessed".
 REVIEWED: tuple[tuple[str, ...], ...] = tuple(
     tuple(name.split())
     for name in (
-        "ls|pwd|echo|wc|which|diff|stat|du|cd|find|watch|setsid|ionice|flock|pytest|ruff|mypy|"
+        "ls|pwd|echo|wc|which|stat|du|cd|find|watch|setsid|ionice|flock|pytest|ruff|mypy|"
         "git status|git add|git commit|npm test|npm run *|pnpm test|pnpm run *|yarn test|"
         "yarn run *|bun run *|gh pr view|gh pr list|gh run view|Get-ChildItem|Test-Path"
     ).split("|")

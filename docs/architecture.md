@@ -43,4 +43,4 @@ The program opens the named files for reading and writes only the file given to 
 
 ## Limits on input
 
-2 MiB for each file, regular files only, UTF-8 only, 5,000 permission rules. Matching avoids backtracking regular expressions for wildcards; `test_hostile_patterns_stay_fast` covers that. Control characters are shown as escapes in every report, and the HTML report has no script and a content security policy that allows only its own style sheet.
+2 MiB for each file, regular files only, UTF-8 only, 2,000 permission rules. Matching avoids backtracking regular expressions for wildcards; `test_hostile_patterns_stay_fast` covers that. Control characters are shown as escapes in every report, and the HTML report has no script and a content security policy that allows only its own style sheet.

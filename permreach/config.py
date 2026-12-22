@@ -19,7 +19,7 @@ from typing import Any
 from permreach.rules import Context, Rule, parse_rule, resolve, to_posix
 
 MAX_BYTES = 2 * 1024 * 1024
-MAX_RULES = 5_000
+MAX_RULES = 2_000
 # Settings that hold a command Claude Code runs itself, outside the permission prompts.
 HELPERS = (
     "apiKeyHelper awsAuthRefresh awsCredentialExport otelHeadersHelper customHeadersHelper".split()

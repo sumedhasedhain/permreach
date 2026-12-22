@@ -96,7 +96,7 @@ Each allow rule is tested with concrete calls, and every call goes through the w
 
 ## Limits
 
-- The sample calls are a finite list. "No known risky call" does not mean safe, and exact commands such as `Bash(./deploy)` are listed but not judged.
+- The sample calls are a finite list. "No known risky call" does not mean safe, and exact commands such as `Bash(./deploy)` are listed but not judged. Test runners and named scripts, such as `pytest *` and `npm test *`, are not reported, although they run project code that the agent can edit.
 - Behaviour follows the Claude Code documentation as read on 2026-12-22. It has not been compared with a running copy.
 - Auto mode suspends broad allow rules, but the documentation lists them only as examples. The Auto column can show "runs" for a rule that Claude Code suspends too.
 - Policy from the claude.ai admin console, MDM profiles and the Windows registry is not read. Neither are command-line flags, plugins, skills and subagent definitions.

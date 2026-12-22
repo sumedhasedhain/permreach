@@ -80,6 +80,8 @@ LIMITS = [
     "or compared.",
     "What a hook or an MCP server does internally is not analysed.",
     "A rule with no known risky call is not proven safe. The catalogue of sample calls is finite.",
+    "Test runners and named scripts, such as pytest and npm test, are not reported, although they "
+    "run project code that the agent can edit.",
     "Values that look like credentials are masked. The detection is a heuristic and can miss some.",
 ]
 
@@ -321,7 +323,10 @@ def variants(rule: Rule, probe: Probe) -> Iterator[Call]:
     value = " ." if program(words[0]) == "git" and words[-1] in ("-C", "-c") and ending else ""
     target = tuple(call.value.split(" "))
     for start in _starts(words):
-        if start < len(words):
+        if start == len(words):  # Bash(FOO=1 *) approves any command
+            if start and all(map(ASSIGNMENT.match, words)):
+                yield Call(rule.tool, f"{literal}{call.value}{ending}", call.files)
+        else:
             rest = _rest(words[start:], target, not literal.endswith(" "))
             if rest is not None:
                 yield Call(rule.tool, f"{literal.rstrip()}{value}{rest}{ending}", call.files)
@@ -466,15 +471,13 @@ def grant_findings(cfg: Config) -> tuple[list[Finding], list[dict[str, Any]]]:
         status = "no effect" if rule.dead else "restricts"
         if rule.kind == "allow" and not rule.dead:
             hits, stopped = reach(rule, cfg)
+            own = decide(own_call(rule), cfg, "default")
             if hits:
                 status = "risky"
                 findings.append(
                     _grant(rule, sorted(hits, key=lambda h: order.index(h[0].category)), cfg)
                 )
-            elif stopped or (own := decide(own_call(rule), cfg, "default")).rule not in (
-                None,
-                rule,
-            ):
+            elif stopped or (own.rule is not None and own.rule.kind != "allow"):
                 status = "contained by deny or ask rules"
             elif own.outcome != "allow":
                 status = "asks anyway"  # a protected path, or an exec wrapper such as watch

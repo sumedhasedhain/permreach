@@ -59,7 +59,7 @@ test("says so when nothing was found", async ({ page }) => {
   await expect(page.getByText("No MCP server is configured.")).toBeVisible();
 });
 
-for (const width of [1280, 390]) {
+for (const width of [1280, 960, 390]) {
   test(`has no accessibility violation or sideways scroll at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     for (const url of [full, empty]) {
