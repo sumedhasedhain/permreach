@@ -50,6 +50,7 @@ ignore = ["E501", "SIM905"]
 
 [tool.mypy]
 strict = true
+explicit_package_bases = true
 files = ["permreach", "examples", "tests"]
 
 [tool.pytest.ini_options]

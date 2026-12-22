@@ -1,0 +1,15 @@
+{
+  "name": "permreach-report-checks",
+  "private": true,
+  "description": "Browser checks and screenshots for the HTML report. Not needed to use permreach.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test --grep-invert @screenshots",
+    "screenshots": "playwright test --grep @screenshots"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "@playwright/test": "^1.55.0"
+  }
+}

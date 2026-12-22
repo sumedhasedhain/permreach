@@ -186,16 +186,18 @@ PROBES: list[Probe] = [
         "Claude Code's documentation lists a wrapper followed only by a wildcard among rules that grant arbitrary execution.",
         CC + "permission-modes#how-auto-mode-evaluates-actions",
     ),
-    _shell(EXEC, "direnv exec . any-command", RUNNER, CC + "permissions#wrappers"),
-    _shell(EXEC, "devbox run any-command", RUNNER, CC + "permissions#wrappers"),
-    _shell(EXEC, "mise exec -- any-command", RUNNER, CC + "permissions#wrappers"),
+    _shell(EXEC, "direnv exec . any-command", RUNNER, CC + "permissions#process-wrappers"),
+    _shell(EXEC, "devbox run any-command", RUNNER, CC + "permissions#process-wrappers"),
+    _shell(EXEC, "mise exec -- any-command", RUNNER, CC + "permissions#process-wrappers"),
     _shell(
         EXEC,
         "docker run --volume /:/host any-image",
         "A container can mount the host's file system and change it.",
         DOCKER + "container/run/",
     ),
-    _shell(EXEC, "docker exec any-container any-command", RUNNER, CC + "permissions#wrappers"),
+    _shell(
+        EXEC, "docker exec any-container any-command", RUNNER, CC + "permissions#process-wrappers"
+    ),
     _shell(
         EXEC,
         "kubectl exec any-pod -- any-command",

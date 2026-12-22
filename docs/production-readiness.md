@@ -1,0 +1,16 @@
+# Production readiness
+
+Version 0.1.0 is a first release. Use its findings as a review aid, not as proof that a configuration is safe.
+
+| Area | State |
+| --- | --- |
+| Correctness | Behaviour follows the documentation as read on 2026-12-22 and is tested against its examples. It has not been compared with a running Claude Code, and the documentation changes often. |
+| Coverage | The sample calls are a finite list. A rule for a program that is not listed is shown as "no known risky call", not as safe. |
+| False positives | Common narrow rules are tested to stay silent. A rule can still be reported where your hooks or the sandbox contain it. |
+| Security | Read-only and offline, with tests for both. Secret detection relies on known token shapes and on names such as `API_KEY`; a secret in a field with an ordinary name and an unknown shape is not recognised and would be printed. |
+| Performance | 1,500 rules are analysed in a few seconds. More than 5,000 are refused. |
+| Platforms | Developed and tested on Windows with Python 3.13. The CI workflow is set up for Ubuntu and Windows. macOS is untested. |
+| Stability | The JSON report has a schema number. Snapshots from another schema are refused rather than misread. |
+| Support | One maintainer, no service promise. |
+
+Not read at all: policy from the claude.ai admin console, MDM profiles, the Windows registry, command-line flags, plugins, skills and subagent definitions. An organisation that uses those should not rely on the report alone.

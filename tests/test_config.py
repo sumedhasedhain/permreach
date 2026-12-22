@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -108,7 +109,7 @@ def hook(command: str) -> dict[str, object]:
 def test_hooks_merge_and_can_be_switched_off(tmp_path: Path) -> None:
     files: dict[str, dict[str, object]] = {USER: hook("u"), PROJECT: hook("p"), MANAGED: hook("m")}
 
-    def targets(name: str, change: dict[str, dict[str, object]]) -> list[str]:
+    def targets(name: str, change: dict[str, Any]) -> list[str]:
         merged = {f: files.get(f, {}) | change.get(f, {}) for f in {*files, *change}}
         return sorted(c.target for c in load(tmp_path / name, merged).commands)
 
@@ -298,7 +299,7 @@ def test_large_and_binary_files_are_refused(tmp_path: Path) -> None:
 
 
 def test_values_of_the_wrong_type_do_not_crash(tmp_path: Path) -> None:
-    odd = {
+    odd: dict[str, Any] = {
         "permissions": {"allow": "Bash", "deny": [1, None, {"a": 1}], "additionalDirectories": 5},
         "hooks": {"PreToolUse": [None, {"hooks": [3, {"type": "command"}]}], "Stop": 7},
         "sandbox": [],

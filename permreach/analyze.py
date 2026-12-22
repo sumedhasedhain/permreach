@@ -459,7 +459,7 @@ def _alternates(rule: Rule) -> list[tuple[str, str]]:
         if sample.startswith(prefix)
         for alt in spellings
     ]
-    limits = CC + "permissions#what-a-bash-rule-doesnt-match"
+    limits = CC + "permissions#bash-rule-limits"
     if head == "git":
         found.append((f"git -C . {tail}".strip(), limits))
     if "/" not in head and "\\" not in head:
@@ -610,7 +610,7 @@ def setting_findings(cfg: Config) -> Iterator[Finding]:
                 if shared
                 else "Any program that runs as you can read it."
             ),
-            _doc(secret.file, "mcp#environment-variable-expansion-in-mcpjson", "extend/mcp"),
+            _doc(secret.file, "mcp#environment-variable-expansion-in-mcp-json", "extend/mcp"),
             "Revoke the credential, then refer to an environment variable instead.",
         )
     if cfg.mode == "bypassPermissions":

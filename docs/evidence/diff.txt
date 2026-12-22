@@ -1,0 +1,12 @@
+$ python -m permreach diff before.json after.json; echo "exit code $?"
+WIDER REACH  1
+  + high: Arbitrary execution: Bash(npm *) (.claude/settings.json)
+
+NARROWER REACH  none
+
+RULES ADDED  1
+  + allow Bash(npm *) in .claude/settings.json
+
+RULES REMOVED  1
+  - allow Bash(npm run test *) in .claude/settings.json
+exit code 1

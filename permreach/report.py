@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
 import textwrap
 from typing import Any
+from urllib.parse import quote
 
 from permreach.analyze import MODES, SCHEMA, SEVERITIES
 from permreach.config import parse
@@ -43,13 +43,13 @@ def to_text(report: dict[str, Any]) -> str:
     lines: list[str] = []
     mode = report["mode"]
 
-    def wrap(text: str, indent: str) -> None:
+    def wrap(text: str, indent: str, hang: str = "") -> None:
         lines.extend(
             textwrap.wrap(
                 text,
                 98,
                 initial_indent=indent,
-                subsequent_indent=indent,
+                subsequent_indent=indent + hang,
                 break_long_words=False,
                 break_on_hyphens=False,
             )
@@ -103,7 +103,7 @@ def to_text(report: dict[str, Any]) -> str:
             lines.append(f"    {command['target']}")
     lines += ["", "NOTES AND LIMITS"]
     for note in report["notes"] + report["limits"]:
-        wrap(f"- {note}", "  ")
+        wrap(f"- {note}", "  ", "  ")
     return "\n".join(lines) + "\n"
 
 
@@ -121,7 +121,7 @@ def _location(finding: dict[str, Any]) -> dict[str, Any]:
     for prefix, name in base.items():
         if file.startswith(prefix):
             artifact = {"uri": file.removeprefix(prefix), "uriBaseId": name}
-    artifact["uri"] = re.sub(r"[^A-Za-z0-9._/-]", lambda m: f"%{ord(m[0]):02X}", artifact["uri"])
+    artifact["uri"] = quote(artifact["uri"])
     return {
         "physicalLocation": {
             "artifactLocation": artifact,

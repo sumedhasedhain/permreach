@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from html import escape
 from typing import Any
 
@@ -19,7 +20,7 @@ CSS = """
 *{box-sizing:border-box}
 body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,sans-serif}
 .barrier{height:14px;background:repeating-linear-gradient(115deg,var(--open) 0 34px,#f8f9f5 34px 68px)}
-main,header{max-width:1120px;margin:0 auto;padding:0 24px}
+main,header,footer{max-width:1120px;margin:0 auto;padding-inline:24px}
 h1,h2,h3{font-family:var(--sign);line-height:1.15;margin:0;font-weight:600}
 h1{font-size:clamp(2rem,5vw,3.1rem);letter-spacing:-.01em;padding-top:30px}
 h2{font-size:1.65rem;margin:52px 0 6px}
@@ -49,16 +50,16 @@ background:linear-gradient(currentColor,currentColor) 0 50%/100% 2px no-repeat}
 .deny{color:var(--shut)}.deny i,.off i{background-size:12px 2px}
 .off{color:var(--soft)}
 .finding{display:grid;grid-template-columns:104px 1fr;gap:0 20px;padding:20px 0;border-top:1px solid var(--rule)}
-.level{font-family:var(--sign);font-size:1.12rem;font-weight:600}
+.level{margin:0;line-height:1.15;font-family:var(--sign);font-size:1.12rem;font-weight:600}
 .level.high{color:var(--open)}.level.medium{color:var(--watch)}.level.low,.level.note{color:var(--soft)}
 .fix{border-left:4px solid var(--shut);padding:2px 0 2px 14px;margin-top:12px}
 .fix code{display:block}
 details{border-top:1px solid var(--rule);padding:12px 0}
 summary{cursor:pointer;font-family:var(--sign);font-size:1.12rem;font-weight:600}
 .finding details{border:0;padding:8px 0 0}.finding summary{font:inherit;text-decoration:underline;text-underline-offset:3px}
-footer{padding:30px 0 60px}
+footer{padding-block:30px 60px}
 @media(max-width:760px){
-main,header{padding:0 16px}
+main,header,footer{padding-inline:16px}
 .reach thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .reach table,.reach tbody,.reach tr,.reach th,.reach td{display:block;width:auto}
 .reach tbody tr:not(.group){display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--rule);padding-bottom:8px}
@@ -83,6 +84,11 @@ def _table(caption: str, heads: list[str], rows: list[list[str]]) -> str:
 
 def _code(text: str) -> str:
     return f"<code>{escape(text)}</code>"
+
+
+def _prose(text: str) -> str:
+    """Escapes first, so only the backticks of a sentence become markup."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(text))
 
 
 def _reach(report: dict[str, Any]) -> str:
@@ -122,7 +128,7 @@ def _reach(report: dict[str, Any]) -> str:
 
 
 def _finding(finding: dict[str, Any]) -> str:
-    parts = [f"<p>{escape(finding['detail'])}</p>"]
+    parts = [f"<p>{_prose(finding['detail'])}</p>"]
     if finding["modes"]:
         names = ", ".join(MODE_NAMES[m] for m in finding["modes"])
         condition = f" {finding['condition']}" if finding["condition"] else ""
@@ -140,7 +146,7 @@ def _finding(finding: dict[str, Any]) -> str:
         parts.append(f'<p class="soft"><a href="{escape(finding["source"])}">Reference</a></p>')
     if finding["advice"]:
         rules = "".join(_code(rule) for rule in finding["suggestions"])
-        parts.append(f'<div class="fix"><p>{escape(finding["advice"])}</p>{rules}</div>')
+        parts.append(f'<div class="fix"><p>{_prose(finding["advice"])}</p>{rules}</div>')
     place = f"{finding['file']}:{finding['line']}"
     level = finding["severity"]
     return (
@@ -229,6 +235,6 @@ def to_html(report: dict[str, Any]) -> str:
 {_section("Hooks and helper commands", len(report["commands"]), commands, "None is configured.")}
 <h2>Notes and limits</h2><ul>{notes}</ul>
 </main>
-<footer class="soft"><main>permreach {escape(report["version"])}</main></footer>
+<footer class="soft">permreach {escape(report["version"])}</footer>
 </body></html>
 """

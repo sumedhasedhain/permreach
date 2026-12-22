@@ -18,7 +18,7 @@ from permreach.report import diff, diff_text, load_report, to_json, to_sarif, to
 
 FORMATS = {"text": to_text, "json": to_json, "sarif": to_sarif, "html": to_html}
 WHERE = """Name what to scan. permreach never looks anywhere on its own:
-  permreach scan --home ~ --project .
+  permreach scan --home "$HOME" --project .
 Add the managed settings directory if your organisation uses one:
   Windows  --managed "C:\\Program Files\\ClaudeCode"
   macOS    --managed "/Library/Application Support/ClaudeCode"

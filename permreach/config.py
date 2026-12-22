@@ -7,6 +7,7 @@ visible, so no report can leak a secret or drive a terminal.
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 import tomllib
@@ -322,7 +323,7 @@ def load_claude(
     home: Path | None, project: Path | None, managed: Path | None, windows: bool
 ) -> Config:
     def posix(path: Path | None, fallback: str) -> str:
-        return to_posix(str(path.absolute())) if path else fallback
+        return to_posix(os.path.abspath(path)) if path else fallback
 
     ctx = Context(posix(home, "/home/user"), posix(project, "/home/user/project"), (), windows)
     cfg = Config(ctx)
@@ -535,9 +536,9 @@ def _load_servers(
         label = "<managed>/managed-mcp.json"
         path = managed / "managed-mcp.json"
         exclusive = path.exists()
-        doc = load_document(cfg, "claude-code", "managed", path, label)
-        if doc:
-            found += servers_in(doc, doc.data.get("mcpServers"), lambda _: "loaded")
+        policy = load_document(cfg, "claude-code", "managed", path, label)
+        if policy:
+            found += servers_in(policy, policy.data.get("mcpServers"), lambda _: "loaded")
     for settings in docs:
         if settings.scope == "managed":
             table = settings.data.get("managedMcpServers")
@@ -552,9 +553,9 @@ def _load_servers(
         local = Document("local", state.label, {}, state.raw)
         personal += servers_in(local, state.data["local"], lambda _: "loaded")
     if project:
-        doc = load_document(cfg, "claude-code", "project", project / ".mcp.json", ".mcp.json")
-        if doc:
-            personal += servers_in(doc, doc.data.get("mcpServers"), project_state)
+        shared = load_document(cfg, "claude-code", "project", project / ".mcp.json", ".mcp.json")
+        if shared:
+            personal += servers_in(shared, shared.data.get("mcpServers"), project_state)
     if state:
         personal += servers_in(state, state.data["user"], lambda _: "loaded")
     names = {server.name for server in found}
