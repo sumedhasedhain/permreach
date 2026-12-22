@@ -8,11 +8,11 @@ import re
 from html import escape
 from typing import Any
 
-from permreach.analyze import MODES, SEVERITIES
+from permreach.analyze import MODE_NAMES, MODES, SEVERITIES
 from permreach.probes import CATEGORIES
-from permreach.report import MODE_NAMES, OUTCOMES, shown_mode
+from permreach.report import OUTCOMES, shown_mode, when
 
-# Each outcome is drawn as a gate across a road: open, attended, or shut. The word is always there.
+# Each outcome is drawn as a gate across a road: open, attended, automatic, or shut. The word is always there.
 CSS = """
 :root{--ground:#eceee8;--sheet:#f8f9f5;--ink:#17201c;--soft:#4b5751;--rule:#b9c0b8;--open:#a1261a;
 --watch:#6f4a00;--shut:#1c5a3d;--mono:"Cascadia Mono",Consolas,ui-monospace,Menlo,monospace;
@@ -31,6 +31,7 @@ a:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:3px solid
 code{font-family:var(--mono);font-size:.88em;overflow-wrap:anywhere}
 .option{white-space:nowrap}
 .soft{color:var(--soft)}
+.lead{font-size:1.12rem}
 .tally{display:flex;flex-wrap:wrap;gap:0 34px;margin:22px 0 0;padding:14px 0;border-block:2px solid var(--ink);
 list-style:none;font-family:var(--sign);font-size:1.05rem}
 .tally b{font-size:1.9rem;margin-right:7px}
@@ -46,8 +47,9 @@ thead th{font-family:var(--sign);font-weight:600;border-bottom:2px solid var(--i
 background:linear-gradient(currentColor,currentColor) 0 50%/100% 2px no-repeat}
 .gate i::after{content:"";position:absolute;left:12px;top:0;width:4px;height:100%;background:currentColor}
 .allow{color:var(--open);font-weight:600}.allow i::after{background:linear-gradient(currentColor 0 3px,transparent 3px 13px,currentColor 13px)}
-.ask,.classifier{color:var(--watch)}
-.ask i::after,.classifier i::after{background:repeating-linear-gradient(currentColor 0 3px,var(--sheet) 3px 5px)}
+.ask{color:var(--watch)}
+.classifier i::after{left:8px;top:2px;width:12px;height:12px;background:var(--sheet);border:2px solid}
+.ask i::after{background:repeating-linear-gradient(currentColor 0 3px,var(--sheet) 3px 5px)}
 .deny{color:var(--shut)}.deny i,.off i{background-size:12px 2px}
 .off{color:var(--soft)}
 .finding{display:grid;grid-template-columns:104px 1fr;gap:0 20px;padding:20px 0;border-top:1px solid var(--rule)}
@@ -59,7 +61,7 @@ details{border-top:1px solid var(--rule);padding:12px 0}
 summary{cursor:pointer;font-family:var(--sign);font-size:1.12rem;font-weight:600}
 .finding details{border:0;padding:8px 0 0}.finding summary{font:inherit;text-decoration:underline;text-underline-offset:3px}
 footer{padding-block:30px 60px}
-@media(max-width:760px){
+@media(max-width:940px){
 main,header,footer{padding-inline:16px}
 .reach thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .reach table,.reach tbody,.reach tr,.reach th,.reach td{display:block;width:auto}
@@ -131,10 +133,8 @@ def _reach(report: dict[str, Any]) -> str:
 
 def _finding(finding: dict[str, Any]) -> str:
     parts = [f"<p>{_prose(finding['detail'])}</p>"]
-    if finding["modes"]:
-        names = ", ".join(MODE_NAMES[m] for m in finding["modes"])
-        condition = f" {finding['condition']}" if finding["condition"] else ""
-        parts.append(f'<p class="soft">Runs unprompted in: {escape(names)}.{escape(condition)}</p>')
+    if when(finding):
+        parts.append(f'<p class="soft">{escape(when(finding))}</p>')
     if len(finding["examples"]) > 1:
         rows = [
             [_code(e["call"]), _prose(e["why"]), f'<a href="{escape(e["source"])}">Reference</a>']
@@ -164,12 +164,13 @@ def _section(title: str, count: int, body: str, empty: str) -> str:
 
 def to_html(report: dict[str, Any]) -> str:
     digest = base64.b64encode(hashlib.sha256(CSS.encode()).digest()).decode()
-    start = shown_mode(report)
-    unprompted = sum(row["modes"][start]["outcome"] == "allow" for row in report["reach"])
+    title, *sentences = map(escape, report["headline"])
+    under = "".join(f"<p>{sentence}</p>" for sentence in sentences)
     tally = "".join(f"<li><b>{report['summary'][s]}</b>{s}</li>" for s in SEVERITIES)
-    findings = "".join(map(_finding, report["findings"])) or (
-        "<p>No rule in these files matched a risky sample call. The limits below still apply.</p>"
-    )
+    findings = "".join(map(_finding, report["findings"]))
+    if report["verdict"]:
+        verdict = escape(report["verdict"])
+        findings = f"<p>{verdict} The limits below still apply.</p>{findings}"
     rules = _table(
         "Rules",
         ["Kind", "Rule", "File", "Result"],
@@ -212,6 +213,7 @@ def to_html(report: dict[str, Any]) -> str:
         ],
     )
     notes = "".join(f"<li>{escape(n)}</li>" for n in report["notes"] + report["limits"])
+    legend = escape(report["legend"])
     policy = f"default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -220,13 +222,15 @@ def to_html(report: dict[str, Any]) -> str:
 <meta name="referrer" content="no-referrer">
 <title>permreach report</title><style>{CSS}</style></head><body>
 <div class="barrier"></div>
-<header><h1>{unprompted} of {len(report["reach"])} sample calls run without asking</h1>
-<p>Sessions start in <strong>{escape(MODE_NAMES[report["mode"]["name"]])}</strong> mode:
+<header><h1>{title}</h1>
+<div class="lead">{under}</div>
+<p class="soft">Sessions start in <strong>{escape(MODE_NAMES[report["mode"]["name"]])}</strong> mode:
 {escape(report["mode"]["reason"])}.</p>
 <ul class="tally" aria-label="Findings by severity">{tally}</ul></header>
 <main>
 <h2 id="reach">Reach</h2>
-<p class="soft">Each row is one concrete call, checked against every file read. Nothing was run.</p>
+<p class="soft">Each row is one concrete call, checked against every file read. Nothing was run.<br>
+<strong>{legend}</strong></p>
 {_reach(report)}
 <h2>Findings</h2>
 {findings}

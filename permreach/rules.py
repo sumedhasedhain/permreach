@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 # https://code.claude.com/docs/en/tools-reference (retrieved 2026-12-22), plus the two
 # names the docs call removed or legacy.
@@ -212,17 +213,29 @@ def match_command(spec: str, command: str) -> bool:
     return glob_match(pattern, command)
 
 
-def strip_wrappers(command: str) -> str:
-    """Remove the documented wrappers with their options and, for timeout, the duration."""
+@lru_cache(maxsize=4096)
+def strip_wrappers(command: str, any_variable: bool = False) -> str:
+    """Remove the documented prefixes: wrappers, xargs without flags and variable assignments.
+
+    A deny or ask rule matches past any assignment. An allow rule matches past "certain known-safe
+    variables" only; NODE_ENV is the one the documentation names.
+    """
     words = command.split()
-    while words and words[0] in WRAPPERS and len(words) > 1:
-        wrapper = words.pop(0)
-        if wrapper == "command" and words[0] in ("-v", "-V"):
-            return command
-        while words and words[0].startswith("-"):
+    while len(words) > 1:
+        if re.match(r"[A-Za-z_]\w*=" if any_variable else "NODE_ENV=", words[0]) or (
+            words[0] == "xargs" and not words[1].startswith("-")
+        ):
             words.pop(0)
-        if wrapper == "timeout" and len(words) > 1:
-            words.pop(0)
+        elif words[0] in WRAPPERS:
+            wrapper = words.pop(0)
+            if wrapper == "command" and words[0] in ("-v", "-V"):
+                return command
+            while words and words[0].startswith("-"):
+                words.pop(0)
+            if wrapper == "timeout" and len(words) > 1:
+                words.pop(0)
+        else:
+            break
     return " ".join(words)
 
 
@@ -240,13 +253,17 @@ def _match_shell(rule: Rule, call: Call) -> bool:
         return match_command(
             _canonical_powershell(command_pattern(spec)), _canonical_powershell(call.value)
         )
+    stripped = strip_wrappers(call.value, any_variable=rule.kind != "allow")
+    literal = spec.partition("*")[0].rstrip(" :")
+    if not call.value.startswith(literal) and not stripped.startswith(literal):
+        return False  # most rules, so worth a cheap test first
     if rule.kind == "allow" and "*" in spec:
-        words = strip_wrappers(call.value).split()
+        words = stripped.split()
         if words and words[0] in EXEC_WRAPPERS:
             return False
         if words and words[0] == "find" and FIND_ACTIONS.search(call.value):
             return False
-    return match_command(spec, call.value) or match_command(spec, strip_wrappers(call.value))
+    return match_command(spec, call.value) or match_command(spec, stripped)
 
 
 # --- paths ----------------------------------------------------------------------------------
@@ -291,6 +308,13 @@ def is_protected(path: str) -> bool:
     )
 
 
+def _unescape(segment: str) -> str:
+    """gitignore's backslash makes the next character literal, as in \\#a and a\\ b."""
+    return re.sub(
+        r"\\(.)", lambda m: f"[{m[1]}]" if m[1] in "*?[" else m[1], segment.removesuffix("\\")
+    )
+
+
 def _segments_match(pattern: list[str], parts: list[str]) -> bool:
     """gitignore segments; a pattern that matches a directory also matches what is below it."""
     # reachable[i] is true when the pattern so far consumes parts[:i].
@@ -305,8 +329,9 @@ def _segments_match(pattern: list[str], parts: list[str]) -> bool:
             if index == len(pattern) - 1:
                 return any(reachable)
         else:
+            wanted = _unescape(segment)
             for i, part in enumerate(parts):
-                if reachable[i] and fnmatch.fnmatchcase(part, segment):
+                if reachable[i] and fnmatch.fnmatchcase(part, wanted):
                     following[i + 1] = True
         reachable = following
     return any(reachable)
@@ -324,7 +349,7 @@ def match_path(rule: Rule, path: str, ctx: Context) -> bool:
     """`path` is absolute (see resolve). Handles the four documented anchors."""
     pattern = rule.spec or ""
     if ctx.windows:
-        pattern = pattern.replace("\\", "/")
+        pattern = re.sub(r"\\(?![# !])", "/", pattern)  # a separator, not an escape
     if pattern.startswith("//"):
         return _anchored(pattern[2:], "/", path)
     if pattern == "~" or pattern.startswith("~/"):
@@ -419,7 +444,11 @@ def matches(rule: Rule, call: Call, ctx: Context) -> bool:
     if "*" in rule.tool:
         return fnmatch.fnmatchcase(call.tool, rule.tool)
     if call.tool.startswith("mcp__"):
-        return call.tool == rule.tool or call.tool.startswith(rule.tool + "__")
+        if call.tool == rule.tool:
+            return True
+        # As an allow rule, mcp__reports covers the server reports but not reports__v2.
+        rest = call.tool.removeprefix(rule.tool + "__")
+        return rest != call.tool and (rule.kind != "allow" or "__" not in rest)
     if call.tool in SHELL_TOOLS:
         # Bash(...) patterns also apply to the Monitor tool, which runs shell commands.
         if rule.tool == call.tool or (rule.tool, call.tool) == ("Bash", "Monitor"):

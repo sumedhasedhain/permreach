@@ -5,10 +5,10 @@ Version 0.1.0 is a first release. Use its findings as a review aid, not as proof
 | Area | State |
 | --- | --- |
 | Correctness | Behaviour follows the documentation as read on 2026-12-22 and is tested against its examples. It has not been compared with a running Claude Code, and the documentation changes often. |
-| Coverage | The sample calls are a finite list. A rule for a program that is not listed is shown as "no known risky call", not as safe. |
+| Coverage | The sample calls are a finite list. A wildcard rule for a program that is not listed is reported as "not assessed". A few common programs were reviewed by hand and show "no known risky call", which does not mean safe. |
 | False positives | Common narrow rules are tested to stay silent. A rule can still be reported where your hooks or the sandbox contain it. |
-| Security | Read-only and offline, with tests for both. Secret detection relies on known token shapes and on names such as `API_KEY`; a secret in a field with an ordinary name and an unknown shape is not recognised and would be printed. Webhook addresses and generated values inside a URL are masked. |
-| Comparing reports | `diff` compares rules, modes, protections, directories, servers and hooks. For Codex it sees findings and MCP servers only. A changed script behind an unchanged hook command is not noticed. |
+| Security | Read-only and offline, with tests for both. Secret detection is a heuristic: token shapes, secret-sounding names, headers, URLs and the credential options of common programs. A secret elsewhere, such as an unnamed argument or a server name, would be printed. |
+| Comparing reports | `diff` compares rules, modes, protections, directories, servers and hooks. For Codex it sees findings and MCP servers only. A changed script behind an unchanged hook command, or a changed environment variable such as `ANTHROPIC_BASE_URL`, is not noticed. |
 | Performance | 1,500 rules are analysed in a few seconds. More than 5,000 are refused. |
 | Platforms | Developed and tested on Windows with Python 3.13. The CI workflow is set up for Ubuntu and Windows. macOS is untested. |
 | Stability | The JSON report has a schema number. Snapshots from another schema are refused rather than misread. |

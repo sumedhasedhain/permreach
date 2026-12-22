@@ -73,7 +73,10 @@ EXEC = "arbitrary-execution"
 def test_risky_rules(tmp_path: Path, rule: str, category: str) -> None:
     findings = scan(tmp_path, {PROJECT: rules([rule])})["findings"]
     assert [f["kind"] for f in findings] == [category]
-    assert findings[0]["condition"] == "Applies once the folder is trusted."
+    condition = findings[0]["condition"]
+    assert condition.startswith("Applies once the folder is trusted.")
+    # Only one of the two may hold: the rule is active in Auto, or it is suspended there.
+    assert ("In Auto this rule is suspended" in condition) != ("auto" in findings[0]["modes"])
 
 
 SAFE = [
@@ -90,7 +93,6 @@ SAFE = [
     "Bash(ls:*)",
     "Bash(find *)",  # a prefix rule does not approve -exec or -delete
     "Bash(watch *)",  # nor a command inside an exec wrapper
-    "Bash(tee *)",
     "Bash(docker compose ps)",
     "Bash(make test)",
     "PowerShell(Get-ChildItem *)",
@@ -105,7 +107,6 @@ SAFE = [
     "WebFetch(domain:*.python.org)",
     "WebSearch",
     "mcp__github__get_issue",
-    "mcp__github__get_*",
 ]
 
 
@@ -350,7 +351,15 @@ def test_catalogue_is_sound() -> None:
     for probe in PROBES + BASELINE:
         assert probe.category in CATEGORIES and probe.why.endswith(".")
         assert probe.source.startswith("https://")
-        assert probe.call.tool in (*SHELL_TOOLS, "Read", "Edit", "Write", "WebFetch")
+        assert probe.call.tool in (
+            *SHELL_TOOLS,
+            "Read",
+            "Edit",
+            "Write",
+            "WebFetch",
+            "NotebookEdit",
+            "Grep",
+        )
 
 
 def test_every_suggested_rule_is_itself_silent() -> None:

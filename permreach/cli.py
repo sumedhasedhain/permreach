@@ -100,7 +100,10 @@ def _write(path: Path, text: str, inputs: list[Path | None]) -> None:
     """Write the report, refusing any place where agent configuration lives."""
     target = path.resolve()
     names = {".claude", ".codex", "managed-settings.d"}
-    if names & set(target.parts) or target.name in (".mcp.json", ".claude.json"):
+    if names & {part.lower() for part in target.parts} or target.name.lower() in (
+        ".mcp.json",
+        ".claude.json",
+    ):
         raise ValueError(f"{path} is agent configuration; choose another place for the report")
     if inputs[2] and target.is_relative_to(inputs[2].resolve()):
         raise ValueError(f"{path} is inside the managed settings directory; choose another place")
@@ -152,3 +155,6 @@ def main(argv: list[str] | None = None) -> int:
     except BrokenPipeError:
         sys.stderr.close()
         return 0
+    except Exception as error:  # exit code 1 must keep its meaning; the text may hold a secret
+        print(f"permreach: unexpected {type(error).__name__}. Please report it.", file=sys.stderr)
+        return 2

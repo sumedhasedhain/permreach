@@ -307,7 +307,7 @@ def test_ordinary_values_are_not_secrets(tmp_path: Path) -> None:
 def test_mask_leaves_no_fragment() -> None:
     secret = CANARIES["github"]
     masked, kinds = mask(f"x {secret} y")
-    assert masked == "x [masked: GitHub token] y" and kinds == ["GitHub token"]
+    assert masked == "x [masked] y" and kinds == ["GitHub token"]
 
 
 def test_control_characters_are_made_visible() -> None:
@@ -361,7 +361,12 @@ def test_values_of_the_wrong_type_do_not_crash(tmp_path: Path) -> None:
         PROJECT: {"permissions": []},
         MCP: {"mcpServers": {"a": 1, "b": {"args": 2}}},
     }
-    assert scan(tmp_path, files)["findings"] == []
+    report = scan(tmp_path, files)
+    assert {f["file"] for f in found(report, "file-ignored")} == {
+        "~/.claude/settings.json",
+        ".claude/settings.json",
+    }
+    scan(tmp_path, {MANAGED: odd})
 
 
 def test_line_numbers_point_at_the_rule(tmp_path: Path) -> None:

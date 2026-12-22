@@ -7,22 +7,14 @@ import textwrap
 from typing import Any
 from urllib.parse import quote
 
-from permreach.analyze import MODES, SCHEMA, SEVERITIES, decide, own_call, show
+from permreach.analyze import MODE_NAMES, MODES, SCHEMA, SEVERITIES, decide, own_call, show
 from permreach.config import Config, parse
 from permreach.probes import CATEGORIES
 from permreach.rules import Context, Rule, normalise, parse_rule, resolve
 
-MODE_NAMES = {
-    "default": "Manual",
-    "acceptEdits": "Accept edits",
-    "plan": "Plan",
-    "auto": "Auto",
-    "dontAsk": "Don't ask",
-    "bypassPermissions": "Bypass",
-}
 OUTCOMES = {
     "allow": "runs",
-    "classifier": "classifier",
+    "classifier": "classifier decides",
     "ask": "asks",
     "deny": "blocked",
     "off": "off",
@@ -34,6 +26,13 @@ def shown_mode(report: dict[str, Any]) -> str:
     """The reach-table column for the mode sessions start in. Plan mode has none of its own."""
     name = report["mode"]["name"]
     return name if name in MODES else "default"
+
+
+def when(finding: dict[str, Any]) -> str:
+    """The modes and conditions under which a finding applies."""
+    names = ", ".join(MODE_NAMES[m] for m in finding["modes"])
+    runs = f"Runs unprompted in: {names}." if names else ""
+    return f"{runs} {finding['condition']}".strip()
 
 
 def to_json(report: dict[str, Any]) -> str:
@@ -56,7 +55,10 @@ def to_text(report: dict[str, Any]) -> str:
             )
         )
 
-    lines += ["FILES"]
+    lines.append(report["headline"][0])
+    for sentence in report["headline"][1:]:
+        wrap(sentence, "  ")
+    lines += ["", "FILES"]
     for source in report["sources"]:
         detail = f" ({source['detail']})" if source["detail"] else ""
         lines.append(f"  {source['status']:<9} {source['scope']:<8} {source['label']}{detail}")
@@ -65,6 +67,7 @@ def to_text(report: dict[str, Any]) -> str:
 
     column = shown_mode(report)
     lines += ["", f"REACH  what happens to each sample call: {MODE_NAMES[column]} | Manual"]
+    lines.append(f"  {report['legend']}")
     category = ""
     for row in report["reach"]:
         if row["category"] != category:
@@ -72,24 +75,29 @@ def to_text(report: dict[str, Any]) -> str:
             lines.append(f"  {CATEGORIES[category][1]}")
         start, manual = row["modes"][column], row["modes"]["default"]
         call = row["call"] if row["tool"] == "Bash" else f"{row['tool']}: {row['call']}"
-        lines.append(f"    {OUTCOMES[start['outcome']]:<11}{OUTCOMES[manual['outcome']]:<11}{call}")
+        lines.append(f"    {OUTCOMES[start['outcome']]:<20}{OUTCOMES[manual['outcome']]:<9}{call}")
 
     summary = ", ".join(f"{report['summary'][level]} {level}" for level in SEVERITIES)
     lines += ["", f"FINDINGS  {summary}"]
-    if not report["findings"]:
-        lines.append("  None. The limits below still apply.")
+    if report["verdict"]:
+        lines.append(f"  {report['verdict']} The limits below still apply.")
     for finding in report["findings"]:
         lines += ["", f"  {finding['severity'].upper():<7} {finding['title']}"]
         lines.append(f"          {finding['file']}:{finding['line']}")
         wrap(finding["detail"], "          ")
-        if finding["modes"]:
-            names = ", ".join(MODE_NAMES[m] for m in finding["modes"])
-            lines.append(f"          Runs unprompted in: {names}")
-        if finding["condition"]:
-            wrap(finding["condition"], "          ")
+        wrap(when(finding), "          ")
         if finding["advice"]:
             wrap(f"Fix: {finding['advice']}", "          ")
         lines += [f"            {rule}" for rule in finding["suggestions"]]
+
+    allowed = [rule for rule in report["rules"] if rule["kind"] == "allow"]
+    if allowed:
+        lines += ["", "ALLOW RULES"]
+        width = max(len(rule["status"]) for rule in allowed)
+        for rule in allowed:
+            lines.append(
+                f"  {rule['status']:<{width}}  {rule['rule']}  {rule['file']}:{rule['line']}"
+            )
 
     if report["servers"]:
         lines += ["", "MCP SERVERS"]
@@ -149,7 +157,7 @@ def to_sarif(report: dict[str, Any]) -> str:
                 },
             },
         )
-        parts = [finding["title"], finding["detail"], finding["condition"], finding["advice"]]
+        parts = [finding["title"], finding["detail"], when(finding), finding["advice"]]
         parts += finding["suggestions"]
         results.append(
             {
@@ -178,6 +186,7 @@ def to_sarif(report: dict[str, Any]) -> str:
                     "MANAGED": {"description": {"text": "The scanned managed settings directory"}},
                 },
                 "results": results,
+                "properties": {key: report[key] for key in ("headline", "legend", "verdict")},
             }
         ],
     }
@@ -315,12 +324,16 @@ def _setup_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     return found
 
 
+# These describe a rule, not something the agent can newly do; rules are compared by themselves.
+_ABOUT_RULES = ("deny-gap", "rule-no-effect", "path-anchor", "not-assessed", "mcp-several-tools")
+
+
 def diff(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """What became possible, and what stopped being possible, between two reports."""
     if old["platform"] != new["platform"]:
         raise ValueError("the reports use different --platform values; scan both with the same one")
-    before = {_key(f): f for f in old["findings"]}
-    after = {_key(f): f for f in new["findings"]}
+    before = {_key(f): f for f in old["findings"] if f["kind"] not in _ABOUT_RULES}
+    after = {_key(f): f for f in new["findings"] if f["kind"] not in _ABOUT_RULES}
     widened: list[str] = []
     narrowed: list[str] = []
     for one, other, target in ((before, after, widened), (after, before, narrowed)):

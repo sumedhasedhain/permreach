@@ -10,21 +10,29 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
 from permreach import __version__
-from permreach.config import Config, Server
+from permreach.config import MAX_RULES, Config, Server
 from permreach.probes import (
     ALTERNATES,
     BASELINE,
     CATEGORIES,
     CC,
     EXEC,
+    EXTRA_WORDS,
+    INTERPRETER_VALUES,
     INTERPRETERS,
     NARROWER,
     NETWORK,
     PROBES,
+    REVIEWED,
+    REVIEWED_TOOLS,
+    RUNNERS,
+    SHORT,
+    SWITCHES,
     WRITE,
     Probe,
 )
@@ -48,6 +56,15 @@ from permreach.rules import (
 
 SCHEMA = 1
 MODES = ("default", "acceptEdits", "auto", "dontAsk", "bypassPermissions")
+MODE_NAMES = {
+    "default": "Manual",
+    "acceptEdits": "Accept edits",
+    "plan": "Plan",
+    "auto": "Auto",
+    "dontAsk": "Don't ask",
+    "bypassPermissions": "Bypass",
+}
+LEGEND = "classifier decides: no prompt; a model runs or blocks the call."
 SEVERITIES = ("high", "medium", "low", "note")
 ACCEPT_EDITS_COMMANDS = ("mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed")
 LIMITS = [
@@ -55,8 +72,15 @@ LIMITS = [
     "Such a policy can replace the managed settings file entirely.",
     "Command-line flags, plugins, mods, skills' allowed-tools and subagent definitions are not read.",
     "Symbolic links, output redirections and compound commands are not modelled.",
+    "Only the types of the settings that permreach reads are checked, not the whole schema. "
+    "Claude Code ignores a user, project or local file that its schema refuses; run claude doctor.",
+    "Auto mode suspends broad allow rules. The documentation gives examples, not a full list, so "
+    "'runs' in the Auto column can be a call that the classifier decides.",
+    "Environment variables that a settings file sets, such as ANTHROPIC_BASE_URL, are not judged "
+    "or compared.",
     "What a hook or an MCP server does internally is not analysed.",
     "A rule with no known risky call is not proven safe. The catalogue of sample calls is finite.",
+    "Values that look like credentials are masked. The detection is a heuristic and can miss some.",
 ]
 
 
@@ -88,6 +112,7 @@ class Finding:
 # --- decisions ------------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=MAX_RULES)
 def program(word: str) -> str:
     """python3.12, /usr/bin/python3 and C:\\Python\\python.exe are all python."""
     name = re.split(r"[\\/]", word.strip("'\""))[-1].lower()
@@ -110,6 +135,8 @@ def dropped_in_auto(rule: Rule, cfg: Config) -> bool:
     literal = words[0].split("*")[0]
     if not literal or ("*" in words[0] and re.search(r"[\\/]", words[0])):
         return True
+    if rule.tool == "PowerShell" and re.search(r"[\\/]", words[0]):
+        return True  # the documentation's example is PowerShell(C:\tools\x.exe *)
     if program(literal) in INTERPRETERS or (words[0] in WRAPPERS and words[1:] == ["*"]):
         return True
     return bool(re.match(r"(npm|pnpm|yarn|bun) run(-script)? \*$", spec))
@@ -184,40 +211,137 @@ def open_modes(call: Call, cfg: Config) -> list[str]:
 # --- what a rule reaches --------------------------------------------------------------------
 
 
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+
+
+@lru_cache(maxsize=MAX_RULES)
+def _starts(words: tuple[str, ...]) -> tuple[int, ...]:
+    """Where a command begins: after NAME=value words, and again after each runner like sudo."""
+    at = 0
+    found = []
+    while True:
+        while at < len(words) and ASSIGNMENT.match(words[at]):
+            at += 1
+        found.append(at)
+        for name in RUNNERS:
+            head = words[at : at + len(name)]
+            if head and (program(head[0]), *head[1:]) == name:
+                break
+        else:
+            return tuple(found)
+        values, plain = RUNNERS[name]
+        takes_value = values.split()
+        at += len(name)
+        left = plain
+        while at < len(words) and (words[at].startswith("-") or left):
+            if words[at] in takes_value:
+                at += 1
+            elif not words[at].startswith("-"):
+                left -= 1
+            at += 1
+        if at >= len(words):
+            return tuple(found)
+
+
+def _is_slot(word: str) -> bool:
+    return word.startswith("any-") or word in ("payload", "file", ":memory:")
+
+
+def _rest(words: tuple[str, ...], probe: tuple[str, ...], partial: bool) -> str | None:
+    """What to add to a rule's literal `words` to get the risky call `probe`, or None.
+
+    Options and their values may stand anywhere in the rule. Its other words must be those of the
+    probe in order; a word such as any-host in the probe accepts any word, except as the last one.
+    """
+    if program(words[0]) != program(probe[0]):
+        return None
+    plain = [i for i, word in enumerate(probe) if not word.startswith("-")]
+    interpreter = program(words[0]) in INTERPRETERS
+    extra = next(
+        (
+            (len(k), v)
+            for k, v in EXTRA_WORDS.items()
+            if (program(words[0]), *words[1 : len(k)]) == k
+        ),
+        None,
+    )
+
+    def without(used: int, completed: str = "") -> str:
+        last = SHORT.get(words[-1], words[-1])  # Bash(node -e *) already holds --eval
+        kept = [w for i, w in enumerate(probe) if i not in plain[:used] and w != last]
+        return completed + " ".join(["", *kept])
+
+    # Each state is how many plain words of the probe were met, and whether an option came last.
+    states = {(1, False)}
+    for index, word in enumerate(words[1:], 1):
+        following: set[tuple[int, bool]] = set()
+        for used, after_option in states:
+            if word.startswith("-") and interpreter and word in ("-m", "-f", "-File", "-file"):
+                continue  # a module or file follows, and later words are its arguments
+            if word.startswith("-") or ASSIGNMENT.match(word):
+                following.add((used, word not in SWITCHES and "=" not in word))
+                continue
+            if used < len(plain):
+                expected = probe[plain[used]]
+                if word == expected or (_is_slot(expected) and used < len(plain) - 1):
+                    following.add((used + 1, False))
+                elif partial and index == len(words) - 1 and expected.startswith(word):
+                    return without(used + 1, expected.removeprefix(word))
+            if after_option and (not interpreter or words[index - 1] in INTERPRETER_VALUES):
+                following.add((used, False))
+            if extra and used >= extra[0]:
+                left = probe[plain[used] :] if used < len(plain) else ()
+                if not extra[1] or any(w.startswith("-") for w in (*left, *probe[1:2])):
+                    following.add((used, False))
+        states = following
+    return without(max(states)[0]) if states else None
+
+
 def variants(rule: Rule, probe: Probe) -> Iterator[Call]:
-    """The probe as written, then respelt with the program and git options the rule names."""
+    """The probe as written, then respelt to begin with the literal words of the rule."""
     call = probe.call
     if call.tool not in SHELL_TOOLS:
         yield call
         return
     if rule.tool not in SHELL_TOOLS or (call.tool == "PowerShell" and rule.tool != "PowerShell"):
         return
-    head, _, tail = call.value.partition(" ")
     yield Call(rule.tool, call.value, call.files)
     if rule.bare:
         return
     spec = command_pattern(rule.spec or "")
+    literal, star, tail = spec.partition("*")
     # Bash(* --version) and Bash(git * main) are met by adding the text after the wildcard.
-    ending = spec.partition("*")[2].replace("*", "x")
+    ending = tail.replace("*", "x")
     if ending:
         yield Call(rule.tool, call.value + ending, call.files)
-    words = spec.split(" ")
-    literal = words[0].split("*")[0]
-    if not literal or program(literal) != program(head):
+    words = tuple(literal.split())
+    if not star or not words:
         return
-    options: list[str] = []
-    rest = iter(words[1:])
-    for word in rest:
-        if program(head) != "git" or not word.startswith("-") or "*" in word:
-            break
-        options.append(word)
-        if word in ("-C", "-c"):
-            value = next(rest, ".")
-            options.append("." if "*" in value else value)
-    respelt = " ".join([literal, *options, tail]).strip()
-    yield Call(rule.tool, respelt, call.files)
-    if ending:
-        yield Call(rule.tool, respelt + ending, call.files)
+    # In Bash(git -C * status *) the wildcard is the value of -C.
+    value = " ." if program(words[0]) == "git" and words[-1] in ("-C", "-c") and ending else ""
+    target = tuple(call.value.split(" "))
+    for start in _starts(words):
+        if start < len(words):
+            rest = _rest(words[start:], target, not literal.endswith(" "))
+            if rest is not None:
+                yield Call(rule.tool, f"{literal.rstrip()}{value}{rest}{ending}", call.files)
+
+
+def assessed(rule: Rule) -> bool:
+    """False for a rule that no part of the catalogue says anything about."""
+    if rule.tool not in SHELL_TOOLS:
+        return rule.tool in REVIEWED_TOOLS
+    literal, star, _ = command_pattern(rule.spec or "").partition("*")
+    words = tuple(literal.split())
+    if not star or not words:
+        return True
+    if len(words) == 1 and not literal.endswith(" "):
+        return False  # Bash(ls*) also matches lsof
+    inner = words[_starts(words)[-1] :] if words else ()
+    return any(
+        len(inner) >= len(known) and all(k in ("*", w) for k, w in zip(known, inner, strict=False))
+        for known in REVIEWED
+    )
 
 
 def reach(rule: Rule, cfg: Config) -> tuple[list[tuple[Probe, Call]], bool]:
@@ -320,7 +444,18 @@ def suggest(rule: Rule, ctx: Context) -> tuple[str, list[str]]:
 def _condition(rule: Rule) -> str:
     if rule.scope == "project":
         return "Applies once the folder is trusted."
-    return "Applies at once unless git tracks the file." if rule.scope == "local" else ""
+    if rule.scope == "local":
+        return (
+            "Applies once this folder or a parent is trusted, and in claude -p runs. If git tracks "
+            "the file, it counts as a shared file."
+        )
+    return ""
+
+
+def _suspended(rule: Rule, cfg: Config) -> str:
+    if cfg.flags.get("auto_disabled") or not dropped_in_auto(rule, cfg):
+        return ""
+    return " In Auto this rule is suspended and a classifier decides, without asking you."
 
 
 def grant_findings(cfg: Config) -> tuple[list[Finding], list[dict[str, Any]]]:
@@ -336,17 +471,26 @@ def grant_findings(cfg: Config) -> tuple[list[Finding], list[dict[str, Any]]]:
                 findings.append(
                     _grant(rule, sorted(hits, key=lambda h: order.index(h[0].category)), cfg)
                 )
-            elif rule.tool.startswith("mcp__") and re.fullmatch(r"mcp__.+?(__\*)?", rule.raw):
-                whole = rule.tool.endswith("__*") or "__" not in rule.tool[5:]
-                status = "whole MCP server" if whole else "one MCP tool"
-                if whole:
-                    findings.append(_whole_server(rule))
-            elif stopped:
+            elif stopped or (own := decide(own_call(rule), cfg, "default")).rule not in (
+                None,
+                rule,
+            ):
                 status = "contained by deny or ask rules"
-            elif "*" in (rule.spec or "") or rule.spec is None:
+            elif own.outcome != "allow":
+                status = "asks anyway"  # a protected path, or an exec wrapper such as watch
+            elif rule.tool.startswith("mcp__"):
+                whole = rule.tool.endswith("__*") or "__" not in rule.tool[5:]
+                status = "one MCP tool"
+                if whole or "*" in rule.tool:
+                    status = "whole MCP server" if whole else "several MCP tools"
+                    findings.append(_mcp_tools(rule, whole, cfg))
+            elif rule.tool in SHELL_TOOLS and "*" not in command_pattern(rule.spec or ""):
+                status = EXACT
+            elif assessed(rule):
                 status = "no known risky call"
             else:
-                status = "exact"
+                status = NOT_ASSESSED
+                findings.append(_not_assessed(rule, cfg))
         inventory.append(
             {
                 "kind": rule.kind,
@@ -384,27 +528,71 @@ def _grant(rule: Rule, hits: list[tuple[Probe, Call]], cfg: Config) -> Finding:
             for category, (probe, call) in examples.items()
         ],
         modes=open_modes(lead_call, cfg),
-        condition=_condition(rule),
+        condition=_condition(rule) + _suspended(rule, cfg),
         advice=advice,
         suggestions=suggestions,
     )
 
 
-def _whole_server(rule: Rule) -> Finding:
+def _plain(
+    rule: Rule,
+    cfg: Config,
+    kind: str,
+    severity: str,
+    title: str,
+    detail: str,
+    source: str,
+    advice: str,
+) -> Finding:
+    """A finding about an allow rule that rests on the rule's form, not on a sample call."""
     return Finding(
-        "mcp-server-wide",
-        "low",
-        f"Every tool of an MCP server: {rule.raw}",
+        kind,
+        severity,
+        f"{title}: {rule.raw}",
         rule.file,
         rule.scope,
         rule.line,
         normalise(rule.raw),
-        "This rule approves every tool the server offers, including tools it adds later.",
-        CC + "permissions#mcp",
-        modes=list(MODES[:-1]),
-        condition=_condition(rule),
-        advice="Name each tool you trust, in the form mcp__<server>__<tool>.",
+        detail,
+        source,
+        modes=open_modes(own_call(rule), cfg),
+        condition=_condition(rule) + _suspended(rule, cfg),
+        advice=advice,
     )
+
+
+def _mcp_tools(rule: Rule, whole: bool, cfg: Config) -> Finding:
+    if whole:
+        title = "Every tool of an MCP server"
+        detail = "This rule approves every tool the server offers, including tools it adds later."
+    else:
+        title = "Several tools of an MCP server"
+        detail = (
+            "This rule approves every tool whose name fits, including tools the server adds later."
+        )
+    kind, level = ("mcp-server-wide", "low") if whole else ("mcp-several-tools", "note")
+    advice = "Name each tool you trust, in the form mcp__<server>__<tool>."
+    return _plain(rule, cfg, kind, level, title, detail, CC + "permissions#mcp", advice)
+
+
+NOT_ASSESSED = "not assessed"
+EXACT = "exact, not assessed"
+
+
+def _not_assessed(rule: Rule, cfg: Config) -> Finding:
+    if rule.tool in SHELL_TOOLS:
+        detail = (
+            "permreach has no sample call for this command. A wildcard accepts any arguments, so "
+            "check what the command can do."
+        )
+        source = CC + "permissions#wildcard-patterns"
+    else:
+        detail = (
+            f"permreach has no sample call for the {rule.tool} tool, so it cannot judge this rule."
+        )
+        source = CC + "permissions#match-all-uses-of-a-tool"
+    advice = "Name the exact command, or keep the rule once you know what it allows."
+    return _plain(rule, cfg, "not-assessed", "note", "Not assessed", detail, source, advice)
 
 
 ROOTS = {
@@ -464,7 +652,8 @@ def rule_findings(cfg: Config) -> Iterator[Finding]:
 
 def _alternates(rule: Rule) -> list[tuple[str, str]]:
     """Documented other spellings of the command a Bash deny rule names."""
-    sample = command_pattern(rule.spec or "").replace("*", "example")
+    # Bash(git push*) ends inside a word, so nothing is added to it.
+    sample = re.sub(r"(?<! )\*", "", command_pattern(rule.spec or "")).replace("*", "example")
     head, _, tail = sample.partition(" ")
     found = [
         (alt, source)
@@ -548,7 +737,7 @@ def _gap(rule: Rule, open_calls: list[tuple[Call, str, Rule]], cfg: Config) -> F
         source,
         examples=examples,
         modes=open_modes(call, cfg),
-        condition=_condition(allow),
+        condition=_condition(allow) + _suspended(allow, cfg),
         advice=f"Narrow {allow.raw}. A longer deny list cannot cover every spelling; for a real "
         "boundary use the sandbox or a PreToolUse hook.",
     )
@@ -571,7 +760,7 @@ def _file_gap(paths: list[Rule], allow: Rule, call: Call, cfg: Config) -> Findin
         f"`{call.value}`.",
         CC + "permissions#what-read-and-edit-rules-cover",
         modes=open_modes(call, cfg),
-        condition=_condition(allow),
+        condition=_condition(allow) + _suspended(allow, cfg),
         advice=f"Narrow {allow.raw}, or enable the sandbox with allowUnsandboxedCommands set to "
         "false, which applies these rules to every process a command starts.",
     )
@@ -604,14 +793,22 @@ def setting_findings(cfg: Config) -> Iterator[Finding]:
         )
 
     for source in cfg.broken:
+        detail = (
+            f"The file could not be used because {source.detail}. An agent that cannot read it does "
+            "not apply it, and that includes its deny rules."
+        )
+        if source.scope == "managed" and not source.label.endswith("managed-mcp.json"):
+            detail = (
+                f"The file could not be used because {source.detail}. Claude Code refuses to start "
+                "until it is fixed. The figures in this report leave the file out."
+            )
         yield make(
             "file-ignored",
             "high",
             f"Unusable configuration file: {source.label}",
             (source.scope, source.label, 1),
             "file",
-            f"The file could not be used because {source.detail}. An agent that cannot read it does "
-            "not apply it, and that includes its deny rules.",
+            detail,
             _doc(source.label, "settings#fix-a-broken-settings-file", "config-file/config-basic"),
             "Fix the file, then scan again.",
         )
@@ -837,6 +1034,66 @@ def reach_table(cfg: Config) -> list[dict[str, Any]]:
     return rows
 
 
+def _calls(count: int, verb: str) -> str:
+    return f"{count} {verb}{'s' if count == 1 and verb == 'run' else ''}"
+
+
+def headline(mode: str, reach: list[dict[str, Any]], unjudged: str) -> list[str]:
+    """The title and the sentences under it, the same in every format.
+
+    A call that the classifier decides is not a call that asks, so the two are never added up.
+    """
+    total = len(reach)
+
+    def count(column: str, outcome: str) -> int:
+        return sum(row["modes"][column]["outcome"] == outcome for row in reach)
+
+    manual = f"In Manual mode, {count('default', 'allow')} of {total} run without asking."
+    if mode == "auto":
+        lines = [
+            f"Auto mode asks you about {count('auto', 'ask')} of {total} sample calls",
+            f"{_calls(count('auto', 'allow'), 'run')} without asking you. "
+            f"{count('auto', 'classifier')} more are decided by a classifier, a model that runs or "
+            "blocks them without asking you. "
+            f"{count('auto', 'deny')} are blocked by your settings.",
+            manual,
+        ]
+    elif mode == "plan":
+        lines = [
+            "Plan mode is not evaluated",
+            f"These figures are for Manual mode. {manual} During planning a classifier can approve "
+            "shell commands without asking you, and file edits are usually blocked.",
+        ]
+    else:
+        lines = [
+            f"{count(mode, 'allow')} of {total} sample calls run without asking",
+            f"{count(mode, 'ask')} ask you and {count(mode, 'deny')} are blocked.",
+        ]
+        if mode != "default":
+            lines.append(manual)
+    if unjudged:
+        lines.append(unjudged)
+    return lines
+
+
+def _unjudged(inventory: list[dict[str, Any]]) -> str:
+    """Says how many rules the sample calls have no answer for, so that silence is not praise."""
+    parts = []
+    for status, noun in ((NOT_ASSESSED, "allow rule"), (EXACT, "exact command")):
+        count = sum(rule["status"] == status for rule in inventory)
+        if count:
+            verb = "was" if count == 1 else "were"
+            parts.append(f"{count} {noun}{'' if count == 1 else 's'} {verb} not assessed.")
+    return " ".join(parts)
+
+
+def verdict(findings: list[Finding], unjudged: str) -> str:
+    """Said instead of a list of findings; empty when something was found."""
+    if any(f.kind != "not-assessed" for f in findings):
+        return ""
+    return "No risky call found." + (f" {unjudged}" if unjudged else "")
+
+
 def finding_dict(finding: Finding) -> dict[str, Any]:
     return asdict(finding)
 
@@ -868,16 +1125,28 @@ def analyze(cfg: Config, extra: list[Finding], platform: str) -> dict[str, Any]:
             )
             + (" It does not run on native Windows." if cfg.ctx.windows else "")
         )
+    if any(r.tool == "Read" and not r.dead for r in cfg.of_kind("deny")) and not (
+        cfg.flags["sandbox_strict"] and not cfg.ctx.windows
+    ):
+        notes.append(
+            "Read deny rules do not stop a command that reads files without naming them, such as "
+            "grep -r pattern . in the folder that holds the file."
+        )
     counts = {level: sum(f.severity == level for f in findings) for level in SEVERITIES}
+    reach = reach_table(cfg)
+    unjudged = _unjudged(inventory)
     return {
         "schema": SCHEMA,
+        "headline": headline(cfg.mode, reach, unjudged),
+        "verdict": verdict(findings, unjudged),
+        "legend": LEGEND,
         "tool": "permreach",
         "version": __version__,
         "platform": platform,
         "sources": [asdict(source) for source in cfg.sources],
         "mode": {"name": cfg.mode, "reason": cfg.mode_reason},
         "summary": counts,
-        "reach": reach_table(cfg),
+        "reach": reach,
         "settings": cfg.flags,
         "directories": sorted({entry for _, _, _, entry in cfg.directories}),
         "findings": [finding_dict(f) for f in findings],

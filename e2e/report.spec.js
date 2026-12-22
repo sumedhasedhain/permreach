@@ -31,7 +31,9 @@ test("shows reach and findings, with no script, request or console message", asy
   page.on("request", (r) => requests.push(r.url()));
   page.on("console", (m) => messages.push(m.text()));
   await page.goto(full);
-  await expect(page.getByRole("heading", { level: 1 })).toContainText("sample calls run without asking");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Auto mode asks you about 0 of 16 sample calls");
+  await expect(page.getByText(/more are decided by a classifier, a model that runs or blocks them/)).toBeVisible();
+  await expect(page.getByText("classifier decides: no prompt; a model runs or blocks the call.")).toBeVisible();
   const row = page.getByRole("row", { name: /git reset --hard/ });
   await expect(row.getByRole("cell").first()).toHaveText("runs");
   await expect(page.getByRole("heading", { name: "Arbitrary execution: Bash(git:*)" })).toBeVisible();
@@ -52,7 +54,7 @@ test("details open from the keyboard", async ({ page }) => {
 
 test("says so when nothing was found", async ({ page }) => {
   await page.goto(empty);
-  await expect(page.getByText("No rule in these files matched a risky sample call.")).toBeVisible();
+  await expect(page.getByText("No risky call found.")).toBeVisible();
   await page.locator("summary", { hasText: "MCP servers (0)" }).click();
   await expect(page.getByText("No MCP server is configured.")).toBeVisible();
 });

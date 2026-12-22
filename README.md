@@ -1,6 +1,6 @@
 # permreach
 
-permreach shows what an AI coding agent's permission settings actually allow. It reads Claude Code settings, tries almost 100 concrete sample calls against the merged rules, and reports which ones run without asking.
+permreach shows what an AI coding agent's permission settings actually allow. It reads Claude Code settings, tries more than 150 concrete sample calls against the merged rules, and reports which ones run without asking.
 
 Permission rules look narrower than they are. `Bash(git *)` reads like "let it use git", but it also approves `git -c core.fsmonitor=any-program diff`, which starts any program. A deny rule for `git push` does not stop `git -C . push`. The rules come from up to four places, and they behave differently in each permission mode.
 
@@ -29,7 +29,7 @@ Part of the result ([full output](docs/evidence/scan.txt)):
           `git -C . push example` does what this rule is meant to stop, but the rule does not
           match that spelling, and the allow rule Bash(git:*) in ~/.claude/settings.json approves
           it.
-          Runs unprompted in: Manual, Accept edits, Auto, Don't ask
+          Runs unprompted in: Manual, Accept edits, Auto, Don't ask.
           Fix: Narrow Bash(git:*). A longer deny list cannot cover every spelling; for a real
           boundary use the sandbox or a PreToolUse hook.
 ```
@@ -81,9 +81,10 @@ python -m permreach diff permissions.json new.json
 - **Risky grants**: arbitrary execution, destructive commands, secret reads, writes outside the project, and network egress. Each has a sample call, a reason, a link to the vendor page, and a narrower rule where permreach knows one.
 - **Deny rules that can be sidestepped**, with the call that gets through and the allow rule that lets it.
 - **Rules that do nothing**, such as `Write(secrets/**)`, and path rules that start somewhere other than they seem to.
-- **Secrets in configuration.** The value is masked in every output.
+- **Rules it could not judge.** An allow rule with a wildcard that no sample call covers is listed as "not assessed", never as clean.
+- **Secrets in configuration.** Values that look like credentials are masked. The detection is a heuristic and can miss some, so read a report before you share it.
 - **Hooks and MCP servers** that run code from the network, approve calls by themselves, send events to another host, use plain HTTP, or start an unpinned package.
-- **Settings files that cannot be used**, because their deny rules are lost with them.
+- **Settings files that cannot be used**, through broken JSON or a value of the wrong type in a key that permreach reads, because their deny rules are lost with them.
 
 ![Deny rules that can be sidestepped, and one that does nothing](docs/screenshots/deny-gap.png)
 
@@ -91,16 +92,18 @@ It also reads the sandbox mode, approval policy and MCP servers in OpenAI Codex'
 
 ## How it works
 
-Each allow rule is tested with concrete calls, and every call goes through the whole configuration: deny, then ask, then allow, from all scopes, for each mode. A rule that your deny rules fully contain is not reported. Suggested rules go through the same test before they are shown. See [architecture](docs/architecture.md), and [semantics](docs/semantics.md) for the documentation behind each behaviour.
+Each allow rule is tested with concrete calls, and every call goes through the whole configuration: deny, then ask, then allow, from all scopes, for each mode. A rule that your deny or ask rules fully contain is not reported. Suggested rules go through the same test before they are shown. See [architecture](docs/architecture.md), and [semantics](docs/semantics.md) for the documentation behind each behaviour.
 
 ## Limits
 
-- The sample calls are a finite list. "No known risky call" does not mean safe.
+- The sample calls are a finite list. "No known risky call" does not mean safe, and exact commands such as `Bash(./deploy)` are listed but not judged.
 - Behaviour follows the Claude Code documentation as read on 2026-12-22. It has not been compared with a running copy.
 - Auto mode suspends broad allow rules, but the documentation lists them only as examples. The Auto column can show "runs" for a rule that Claude Code suspends too.
 - Policy from the claude.ai admin console, MDM profiles and the Windows registry is not read. Neither are command-line flags, plugins, skills and subagent definitions.
 - Symbolic links, redirections and compound commands are not modelled.
-- A secret with an unknown shape in a field with an ordinary name is not recognised, so look through a report before you share it.
+- Masking knows common token shapes, secret-sounding names, headers, URLs and the credential options of common programs. A secret elsewhere, such as an unnamed argument or a server name, is printed.
+- Only the types of the keys that permreach reads are checked. For the whole schema run `claude doctor`.
+- `diff` does not notice changes to environment variables such as `ANTHROPIC_BASE_URL`, or to a script behind an unchanged hook command.
 
 [Production readiness](docs/production-readiness.md) has the full list.
 

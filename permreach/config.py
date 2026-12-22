@@ -25,6 +25,8 @@ HELPERS = (
     "apiKeyHelper awsAuthRefresh awsCredentialExport otelHeadersHelper customHeadersHelper".split()
 )
 
+MODES_KNOWN = ("default", "manual", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+
 # --- secrets --------------------------------------------------------------------------------
 
 _TOKENS = [
@@ -42,38 +44,108 @@ _TOKENS = [
     ("JSON Web Token", r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"),
 ]
 _TOKEN_RE = [(kind, re.compile(pattern)) for kind, pattern in _TOKENS]
-_NAME = (
-    r"(?:[A-Za-z0-9_.-]{0,60}(?:token|secret|passw(?:or)?d|passwd|api[_-]?key|access[_-]?key|"
-    r"private[_-]?key|credentials?|authorization)|pwd|x-auth)"
+MASK = "[masked]"
+MAX_SHOWN = 8_000
+# Words that make a name secret wherever they stand in it: DB_PASS, API_KEY_PROD, --passphrase.
+_STRONG = re.compile(
+    r"token|secret|password|passwd|passphrase|credential|cookie|"
+    r"(?:api|access|private|account|shared|signing|encryption|master|client|service|deploy|license)"
+    r"[-_.]?key|(?:^|[-_.])(?:pass|pwd|authorization)(?![a-z])|(?<!by)(?<!com)pass$|pwd$",
+    re.I,
 )
-_SECRET_NAME = re.compile(_NAME + r"$", re.I)
-_SCHEME = r"(?:Bearer|Basic|Token)"
-_VALUE = r"""(?!SCHEME\b)("[^"]{4,}"|'[^']{4,}'|[^\s'"&;,)*]{4,})""".replace("SCHEME", _SCHEME)
-# Values introduced by context: a URL password, an auth scheme, or name=value and --name value.
-_CONTEXT_RE = [
-    ("password in a URL", re.compile(r"(?<=://)[^\s/:@'\"]{0,200}:([^\s/@'\"]+)(?=@)")),
-    ("authorization header", re.compile(r"\b(?:Bearer|(?-i:Basic|Token))\s+([^\s'\"]{6,})", re.I)),
-    ("credential argument", re.compile(rf"\b{_NAME}\s*[=:]\s*{_VALUE}", re.I)),
-    ("credential argument", re.compile(rf"(?<!\w)--?{_NAME}\s+(?!-){_VALUE}", re.I)),
+# Masked, but too common in harmless names to be reported as a stored secret.
+_WEAK = re.compile(r"(?:^|[-_.])(?:key|auth|sig|signature|session|sas|pat|code)(?![a-z])", re.I)
+# --password-stdin and TOKEN_FILE say where a secret is, not what it is.
+_POINTER = re.compile(
+    r"(?:stdin|[-_.]fd|file|path|dir|sock|helper|provider|type|ttl|expiry|tokens|pass-?through)$",
+    re.I,
+)
+_LOCATOR = re.compile(r"(?:credentials?|key|url|uri|endpoint|issuer|host)$", re.I)
+_ONE_REFERENCE = r"(?:\$\{\w+(?::[-?+])?\}|\$env:\w+|\$\w+|%\w+%|\{env:\w+\}|<[^>]*>|\[masked\])"
+_REFERENCE = re.compile(
+    rf"^(?:\w+\s+)?(?=.)(?:{_ONE_REFERENCE}[-_:/.]?)*(?:(?:\$\(|`)[\s\S]*)?$|^(?:Bearer|Basic|Token)?$|^\*+$",
+    re.I,
+)
+_QUOTED = r"""\\*"(?:\\.|[^"\\])*\\*"|\\*'[^']*'"""
+_WORD = r"[A-Za-z_][\w.-]{0,80}"
+# name=value, name: value, "name": "value", --name value, -name value and set name value.
+_NAMED = re.compile(
+    rf"""(?<![\w.])(?<!//)(?P<pair>{_WORD})\\*["']?\s*[:=]\s*(?=\S)|"""
+    rf"""(?<!\S)--?(?P<option>{_WORD})\s+(?=[^\s-])|"""
+    r"""\b(?:setx?|config|export)\s+(?:--\w+\s+)*(?!set\s)(?P<setting>[^\s"'=]+)\s+(?=[^\s=-])"""
+)
+# Everything after the name of such a header, up to the closing quote, belongs to its value.
+_HEADER = re.compile(
+    r"\b((?:Proxy-)?Authorization|(?:Set-)?Cookie|X-[\w-]{0,40}(?:key|token|auth|secret|signature)[\w-]{0,40})"
+    r"""(\\*["']?\s*[:=]\s*\\*["']?)([^"'\r\n]+)""",
+    re.I,
+)
+_ANY_HEADER = re.compile(r"""((?:-H|--header)[\s=]*["']?([\w-]+):\s*)([^"'\r\n]+)""")
+_PLAIN_HEADERS = frozenset(
+    "accept accept-encoding accept-language cache-control content-length content-type host origin "
+    "referer user-agent x-github-api-version".split()
+)
+# Options that take a credential: user:password anywhere, a bare password for these programs.
+_USER = re.compile(
+    r"""((?<!\S)(?:-[uUa]|--(?:proxy-)?user|--auth)[\s=]*(?:["'][^:"'/]+:(?=[^"']*["'])|[^\s:"'/]+:))"""
+    r"""(?!//)((?<=:)[^"']+(?=["'])|[^\s"']+)"""
+)
+_PROGRAM = [
+    r"(?:mysql|mariadb)[\w-]*\b[^|;&]*?\s-p",
+    r"sshpass\b[^|;&]*?\s-p\s*",
+    r"(?:docker|podman|az|registry|oras|skopeo)\s+login\b[^|;&]*?\s-p\s*",
+    r"redis-cli\b[^|;&]*?\s-a\s*",
+    r"ldap\w+\b[^|;&]*?\s-w\s*",
+    r"(?:zip|unzip)\b[^|;&]*?\s-P\s*",
+    r"7z\w?\b[^|;&]*?\s-p",
+    r"curl\b[^|;&]*?\s-b\s*",
+    r"mongo\w*\b[^|;&]*?\s-p\s*",
+    r"ConvertTo-SecureString\s+(?:-String\s+)?",
+    r"--from-literal[=\s][\w.-]+=",
+    r"-Dsonar\.login=",
+    r"smbclient\b[^|;&]*?\s-U\s*[^\s%]+%",
 ]
+_PROGRAM_RE = [re.compile(rf"""((?:\b|(?=-)){start})({_QUOTED}|[^\s"']+)""") for start in _PROGRAM]
+_PIPED_IN = re.compile(
+    r"""(\b(?:echo|printf)\s+(?:-\w+\s+)*)([^|]+?)(?=\s*\|[^|]*(?:-stdin|\ssudo\s+-S|--with-token))"""
+)
+_GENERATED = re.compile(r"(?<![\w/.@])[A-Za-z0-9]{20,}(?![\w/.])")
 # A webhook address or a hosted MCP address is itself the credential.
-_URL = re.compile(r"\b[a-z][a-z+]{1,9}://[^\s'\"<>|;]+", re.I)
+_URL = re.compile(r"\b[a-z][a-z0-9+]{1,14}://[^\s'\"<>|;]+", re.I)
 _HOOK_URL = re.compile(
     r"(?<=hooks\.slack\.com/)[^?#]+|(?<=/api/webhooks/)[^?#]+|(?<=\.webhook\.office\.com/)[^?#]+",
     re.I,
 )
-_URL_PART = re.compile(r"(?<=[/=])[\w:=~%+-]{16,}(?=$|[/?#&,)])")
-_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
-_REFERENCE = re.compile(
-    r"^(?:(?:Bearer|Basic|Token)\s+)?"
-    r"(?:\$\{?\w+(?::-)?\}?|\$\(.*|\$env:\w+|%\w+%|\{env:\w+\}|<[^>]*>|\[masked: .*)$",
-    re.I,
+# In http://host:8080/@scope the number is a port. A database address needs no such exception.
+_URL_LOGIN = re.compile(
+    r"(?:(?<=http://)|(?<=https://))([^\s/:@]*):(?!\d+(?:/|$))(\S*)@|"
+    r"(?<=://)(?<!http://)(?<!https://)([^\s/:@]*):(\S*)@|(?<=://)([^\s/:@]+)@"
 )
+_URL_PART = re.compile(r"(?<=/)[\w:=~%+-]{16,}(?=$|[/?#&,)])")
+_UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
 def _is_literal(value: str) -> bool:
     """False for ${VAR}, $(command) and other references that hold no secret themselves."""
-    return bool(value) and not _REFERENCE.match(value.strip().strip("'\""))
+    return not _REFERENCE.match(value.strip().strip("\\'\""))
+
+
+def _hidden(value: str) -> str:
+    """No prefix, suffix, length or hash survives, only that a rule's value held a wildcard."""
+    return MASK + ("*" if "*" in value else "")
+
+
+def secret_name(name: str, value: str) -> str:
+    """strong, weak or empty: how surely `name` says that `value` is a credential."""
+    if _POINTER.search(name) and not (name.lower().endswith("tokens") and not value.isdigit()):
+        return ""
+    bare = value.strip("\\'\"")
+    is_path = bare.startswith(("/", "~", "./", "../")) or bare[1:3] in (":\\", ":/")
+    if _LOCATOR.search(name) and (is_path or "://" in bare):
+        return ""  # an address is masked by its own rules
+    if bare.lower() in ("true", "false", "none", "null"):
+        return ""
+    return "strong" if _STRONG.search(name) else "weak" if _WEAK.search(name) else ""
 
 
 def _opaque(part: str) -> bool:
@@ -85,36 +157,118 @@ def _opaque(part: str) -> bool:
 
 
 def _mask_url(url: str, kinds: list[str]) -> str:
-    def replace(match: re.Match[str]) -> str:
+    def login(match: re.Match[str]) -> str:
+        user, password = match[1] or match[3], match[2] or match[4]
+        alone = match[5]
+        value = password if alone is None else alone
+        if not value or alone == "git" or not _is_literal(value):
+            return match[0]
+        if password is not None or len(value) >= 8:
+            kinds.append("password in a URL")
+        return f"{MASK}@" if password is None else f"{user}:{MASK}@"
+
+    def part(match: re.Match[str]) -> str:
         if not _opaque(match[0]):
             return match[0]
-        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", match[0]):
-            return "[masked: hash in a URL]"  # most often a commit, so not reported as a secret
-        kinds.append("secret in a URL")
-        return "[masked: secret in a URL]"
+        # A bare hash is most often a commit, so it is hidden but not reported as a secret.
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", match[0]):
+            kinds.append("secret in a URL")
+        return MASK
 
-    url, count = _HOOK_URL.subn("[masked: webhook address]", url)
+    def query(match: re.Match[str]) -> str:
+        name, value = match[2], match[3]
+        if not _is_literal(value):
+            return match[0]
+        if secret_name(name, value) or _opaque(value):
+            kinds.append("secret in a URL")
+        return f"{match[1]}{name}={_hidden(value)}"
+
+    url, count = _HOOK_URL.subn(MASK, url)
     kinds += ["webhook address"] * count
-    return url if count else _URL_PART.sub(replace, url)
+    if not count:
+        url = _URL_LOGIN.sub(login, url)
+        address, mark, rest = re.match(r"([^?#]*)([?#]?)(.*)", url, re.S).groups()  # type: ignore[union-attr]
+        url = _URL_PART.sub(part, address) + mark + rest
+    return re.sub(r"([?&#])([^=&#]*)=([^&#]*)", query, url)
+
+
+def _quotes(text: str) -> list[str]:
+    """For each position, the quote it stands inside, or an empty string."""
+    found, inside, escaped = [], "", False
+    for char in text:
+        found.append(inside)
+        if escaped:
+            escaped = False
+        elif char == "\\" and inside != "'":
+            escaped = True
+        elif char in "\"'" and inside in ("", char):
+            inside = "" if inside else char
+    return found
+
+
+_SHELL_WORD = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\]|["'\\])+""", re.S)
+_INNER_WORD = re.compile(r"""(\\*["'])(.*?)(?:\1|$)|(?:\\(?!["'])|[^\s"'\\])+""", re.S)
+
+
+def _mask_named(text: str, kinds: list[str]) -> str:
+    """Hides the value after each name that sounds secret: one whole shell word."""
+    quotes, out, done, pos = _quotes(text), "", 0, 0
+    while match := _NAMED.search(text, pos):
+        start = match.end()
+        name = match["pair"] or match["option"] or match["setting"]
+        if not (_STRONG.search(name) or _WEAK.search(name)):
+            pos = match.end() if match["pair"] else match.end(match.lastgroup or 0)
+            continue
+        outside = not quotes[start]
+        found = (_SHELL_WORD if outside else _INNER_WORD).match(text, start)
+        strength = secret_name(name, found[0]) if found else ""
+        if found and strength and _is_literal(found[0]):
+            if strength == "strong" and len(found[0]) >= 4:
+                kinds.append("credential argument")
+            out += text[done:start] + _hidden(found[0])
+            pos = done = found.end()
+        else:
+            pos = match.end() if match["pair"] else match.end(match.lastgroup or 0)
+    return out + text[done:]
 
 
 def mask(text: str) -> tuple[str, list[str]]:
-    """Replace each secret wholly: no prefix, suffix, length or hash of it survives."""
+    """Replace what looks like a credential, and name each kind found. Prefers too much."""
     kinds: list[str] = []
-    for kind, regex in _TOKEN_RE:
-        text, count = regex.subn(f"[masked: {kind}]", text)
-        kinds += [kind] * count
-    for kind, regex in _CONTEXT_RE:
+    if len(text) > MAX_SHOWN:  # keeps the patterns below fast on hostile input
+        return "[too long to show]", kinds
 
-        def replace(match: re.Match[str], kind: str = kind) -> str:
-            if not _is_literal(match[1]) or "[masked" in match[0]:
-                return match[0]
+    def generated(match: re.Match[str]) -> str:
+        if not all(re.search(group, match[0]) for group in ("[a-z]", "[A-Z]", "[0-9]")):
+            return match[0]
+        kinds.append("generated value")
+        return MASK
+
+    def value(match: re.Match[str], kind: str = "credential argument") -> str:
+        """Hides the last group of the match."""
+        found = match[match.lastindex or 0]
+        if not _is_literal(found):
+            return match[0]
+        if re.search(r"-u\s*\d+:$", match[0][: -len(found)]) and found.isdigit():
+            return match[0]  # docker run -u 1000:1000
+        if kind:
             kinds.append(kind)
-            start, end = match.start(1) - match.start(), match.end(1) - match.start()
-            return f"{match[0][:start]}[masked: {kind}]{match[0][end:]}"
+        return match[0][: -len(found)] + _hidden(found)
 
-        text = regex.sub(replace, text)
-    return _URL.sub(lambda m: _mask_url(m[0], kinds), text), kinds
+    def header(match: re.Match[str]) -> str:
+        return match[0] if match[2].lower() in _PLAIN_HEADERS else value(match, "")
+
+    for kind, regex in _TOKEN_RE:
+        text, count = regex.subn(MASK, text)
+        kinds += [kind] * count
+    text = _HEADER.sub(lambda m: value(m, "authorization header"), text)
+    text = _ANY_HEADER.sub(header, text)
+    text = re.sub(r"\b(Bearer\s+|(?-i:Basic|Token)\s+)([^\s'\"]{6,})", value, text, flags=re.I)
+    text = _URL.sub(lambda m: _mask_url(m[0], kinds), text)
+    for regex in (_USER, *_PROGRAM_RE):
+        text = regex.sub(value, text)
+    text = _PIPED_IN.sub(value, _mask_named(text, kinds))
+    return _GENERATED.sub(generated, text), kinds
 
 
 def visible(text: str) -> str:
@@ -248,7 +402,13 @@ class Config:
         return [rule for rule in self.rules if rule.kind == kind]
 
 
-def clean(doc: Document, value: Any, secrets: list[Secret], trail: tuple[str, ...] = ()) -> Any:
+def clean(
+    doc: Document,
+    value: Any,
+    secrets: list[Secret],
+    trail: tuple[str, ...] = (),
+    program: str = "",
+) -> Any:
     """Copy of `value` with secrets masked and control characters escaped, recording secrets."""
 
     def record(kind: str, token: str) -> None:
@@ -256,48 +416,58 @@ def clean(doc: Document, value: Any, secrets: list[Secret], trail: tuple[str, ..
         secrets.append(Secret(doc.label, doc.line(*trail, token), where, kind))
 
     if isinstance(value, str):
-        text, kinds = mask(value)
+        # Only the content of a rule is masked, so that its closing parenthesis stays.
+        rule = (
+            re.fullmatch(r"([A-Z]\w*\()(.*)(\))", value, re.S) if "permissions" in trail else None
+        )
+        text, kinds = mask(rule[2] if rule else value)
+        text = f"{rule[1]}{text}{rule[3]}" if rule else text
         name = visible(mask(trail[-1])[0]) if trail else ""
-        is_path = value.startswith(("/", "~", "./", "../")) or value[1:3] in (":\\", ":/")
-        if (
-            not kinds
-            and _SECRET_NAME.search(name)
-            and _is_literal(value)
-            and value.lower() not in ("true", "false")
-            and not (is_path and name.lower().endswith(("credentials", "credential")))
-        ):
-            text, kinds = f"[masked: value of {name}]", [f"value of {name}"]
+        # A key such as env.DB_PASS or headers.Authorization names the whole value.
+        if name not in HELPERS and _is_literal(value) and (strength := secret_name(name, value)):
+            text = MASK
+            if strength == "strong" and not kinds:
+                kinds = [f"value of {name}"]
         for kind in kinds:
             record(kind, value)
         return visible(text)
+
+    def clean_items(items: list[Any]) -> list[Any]:
+        """An argument means what the words around it say, as in -u name:password, so the
+        arguments are masked once more as one command line."""
+
+        def quoted(item: str) -> str:
+            return json.dumps(item, ensure_ascii=False) if re.search(r"[\s'\"]", item) else item
+
+        out = [clean(doc, item, secrets, trail, program) for item in items]
+        if not trail or trail[-1] not in ("args", "command", "notify"):
+            return out
+        words = [quoted(item) for item in items if isinstance(item, str)]
+        line, kinds = mask(" ".join([program, *words, ""]))
+        for index, item in enumerate(items):
+            if not isinstance(item, str):
+                continue
+            whole = re.fullmatch(rf"(-{{0,2}}({_WORD})=)(.+)", item, re.S)
+            if whole and _is_literal(whole[3]) and secret_name(whole[2], whole[3]):
+                out[index] = visible(whole[1]) + MASK  # spaces in it belong to the value
+            if out[index] == visible(item) and f" {quoted(item)} " not in line:
+                out[index] = MASK
+                for kind in kinds[:1]:
+                    record(kind, item)
+        return out
+
     if isinstance(value, dict):
+        command = value.get("command")
+        program = command if isinstance(command, str) else ""
         out = {}
         for key, item in value.items():
             text, kinds = mask(str(key))
             for kind in kinds:
                 record(kind, str(key))
-            out[visible(text)] = clean(doc, item, secrets, (*trail, str(key)))
+            out[visible(text)] = clean(doc, item, secrets, (*trail, str(key)), program)
         return out
     if isinstance(value, list):
-        out_list = []
-        for index, item in enumerate(value):
-            previous = value[index - 1] if index else None
-            split_argument = (
-                isinstance(item, str)
-                and isinstance(previous, str)
-                and previous.startswith("-")
-                and _SECRET_NAME.search(previous)
-                and not item.startswith("-")
-                and len(item) >= 6
-                and _is_literal(item)
-                and not mask(item)[1]
-            )
-            if split_argument:  # ["--api-key", "value"]
-                record("credential argument", item)
-                out_list.append("[masked: credential argument]")
-            else:
-                out_list.append(clean(doc, item, secrets, trail))
-        return out_list
+        return clean_items(value)
     return value
 
 
@@ -309,8 +479,80 @@ def _strings(value: Any) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
+# Expected types, from settings-reference, of the keys that decide what permreach reports.
+# cleanupPeriodDays decides nothing here; it is the documentation's own example of a bad value.
+_Expected = tuple[type | tuple[type, ...], str]
+_LIST: _Expected = (list, "a list")
+_TABLE: _Expected = (dict, "an object")
+_TEXT: _Expected = (str, "a string")
+_FLAG: _Expected = (bool, "true or false")
+_TYPES: dict[str, _Expected] = {
+    "cleanupPeriodDays": ((int, float), "a number"),
+    "permissions": _TABLE,
+    "permissions.allow": _LIST,
+    "permissions.ask": _LIST,
+    "permissions.deny": _LIST,
+    "permissions.additionalDirectories": _LIST,
+    "permissions.defaultMode": _TEXT,
+    "permissions.disableBypassPermissionsMode": _TEXT,
+    "permissions.denyInsteadOfPrompting": _FLAG,
+    "permissions.blockReadsOutsideWorkingDirectories": _FLAG,
+    "permissions.blockWritesOutsideWorkingDirectories": _FLAG,
+    "disableAutoMode": _TEXT,
+    "env": _TABLE,
+    "hooks": _TABLE,
+    "disableAllHooks": _FLAG,
+    "sandbox": _TABLE,
+    "sandbox.enabled": _FLAG,
+    "sandbox.autoAllowBashIfSandboxed": _FLAG,
+    "sandbox.allowUnsandboxedCommands": _FLAG,
+    "sandbox.excludedCommands": _LIST,
+    "sandbox.filesystem": _TABLE,
+    "sandbox.filesystem.disabled": _FLAG,
+    "autoMode": _TABLE,
+    "autoMode.classifyAllShell": _FLAG,
+    "enableAllProjectMcpServers": _FLAG,
+    "enabledMcpjsonServers": _LIST,
+    "disabledMcpjsonServers": _LIST,
+    "allowManagedPermissionRulesOnly": _FLAG,
+    "allowManagedHooksOnly": _FLAG,
+    "managedMcpServers": _TABLE,
+} | dict.fromkeys(HELPERS, _TEXT)
+
+
+def _check_types(cfg: Config, scope: str, label: str, data: dict[str, Any]) -> None:
+    """Claude Code does not load a file with a value of the wrong type; a managed file only loses
+    that value."""
+    for key, (kind, name) in _TYPES.items():
+        *path, last = key.split(".")
+        table: Any = data
+        for part in path:
+            table = _dict(table).get(part)
+        if not isinstance(table, dict) or last not in table:
+            continue
+        value = table[last]
+        if isinstance(value, kind) and (kind is bool or not isinstance(value, bool)):
+            continue
+        if scope != "managed":
+            raise ValueError(f"{key} must be {name}")
+        del table[last]
+        cfg.notes.append(f"{label}: {key} must be {name}. Claude Code drops the value.")
+    mode = _dict(data.get("permissions")).get("defaultMode")
+    if mode is not None and mode not in MODES_KNOWN:
+        cfg.notes.append(
+            f"{label}: defaultMode is not a documented mode, so Claude Code may refuse the file. "
+            "Run claude doctor."
+        )
+
+
 def load_document(
-    cfg: Config, agent: str, scope: str, path: Path, label: str, only: Any = None
+    cfg: Config,
+    agent: str,
+    scope: str,
+    path: Path,
+    label: str,
+    only: Any = None,
+    check: bool = False,
 ) -> Document | None:
     """Read one file. `only` picks the parts to keep before anything else is looked at."""
     if not path.exists() and not path.is_symlink():
@@ -318,7 +560,11 @@ def load_document(
         return None
     try:
         raw = read_text(path)
+        if scope == "managed" and not raw.strip():
+            raw = "{}"  # "An empty managed-settings.json counts as {}"
         data = parse(raw, toml=path.suffix == ".toml")
+        if check:
+            _check_types(cfg, scope, label, data)
         doc = Document(scope, label, data, raw)
         doc.data = clean(doc, only(data) if only else data, cfg.secrets)
     except (ValueError, RecursionError) as error:
@@ -361,7 +607,7 @@ def load_claude(
     docs: list[Document] = []  # lowest precedence first
 
     def settings(scope: str, path: Path, label: str) -> None:
-        doc = load_document(cfg, "claude-code", scope, path, label)
+        doc = load_document(cfg, "claude-code", scope, path, label, check=True)
         if doc:
             docs.append(doc)
 
@@ -431,7 +677,7 @@ def _load_mode(cfg: Config, docs: list[Document]) -> None:
     for doc in reversed(docs):
         value = _dict(doc.data.get("permissions")).get("defaultMode")
         mode = "default" if value == "manual" else value
-        if mode not in ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"):
+        if mode not in MODES_KNOWN:
             continue
         if mode in ("auto", "bypassPermissions") and doc.scope in ("project", "local"):
             cfg.ignored_modes.append((doc.scope, doc.label, doc.line("defaultMode"), mode))
@@ -500,7 +746,7 @@ def _load_commands(cfg: Config, docs: list[Document]) -> None:
         cfg.notes.append(f"{which} switched off by a setting, so they are not listed.")
 
     def add(doc: Document, event: str, kind: str, matcher: str, target: str) -> None:
-        raw_token = target.split("[masked", 1)[0][:60] or event
+        raw_token = target.split(MASK, 1)[0][:60] or event
         line = doc.line(event, raw_token)
         cfg.commands.append(Command(doc.scope, doc.label, line, event, kind, matcher, target))
 
@@ -508,7 +754,13 @@ def _load_commands(cfg: Config, docs: list[Document]) -> None:
         hooks_on = not all_off and (doc.scope == "managed" or not others_off)
         for event, groups in _dict(doc.data.get("hooks")).items() if hooks_on else ():
             for group in groups if isinstance(groups, list) else ():
-                for hook in _dict(group).get("hooks") or ():
+                handlers = _dict(group).get("hooks")
+                if not isinstance(handlers, list):
+                    cfg.notes.append(
+                        f"{doc.label}: a {event} hook group is malformed and not shown."
+                    )
+                    continue
+                for hook in handlers:
                     if isinstance(hook, dict):
                         matcher = str(_dict(group).get("matcher") or "*")
                         kind = str(hook.get("type", "command"))

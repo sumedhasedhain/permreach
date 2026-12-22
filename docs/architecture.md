@@ -16,7 +16,11 @@ settings, .mcp.json, config.toml
 
 ## The one idea
 
-A rule such as `Bash(git *)` is not judged by its text. permreach holds a catalogue of concrete calls, asks `decide` what the whole configuration does with each, and reports a rule when it lets a risky call through. Deny rules, ask rules, precedence and modes are therefore counted once, in one place, and a grant that a deny rule fully contains is not reported.
+A rule such as `Bash(git *)` is not judged by its text alone. permreach holds a catalogue of concrete calls, asks `decide` what the whole configuration does with each, and reports a rule when it lets a risky call through. Deny rules, ask rules, precedence and modes are therefore counted once, in one place, and a grant that a deny rule fully contains is not reported.
+
+A rule may name options, a host or a runner first, as in `Bash(npx -y *)` or `Bash(sudo -u root python *)`. `variants` walks the rule's literal words against each sample call, steps over options and their values, looks inside runners such as `sudo` and `docker exec`, and builds a call that begins the way the rule does. `decide` still has to approve that call.
+
+A wildcard rule that no sample call covers and that is not on the reviewed list becomes a "not assessed" finding.
 
 The same function checks permreach's own advice. A suggested rule is shown only if it lies inside the original rule and reaches nothing in the catalogue.
 
@@ -26,7 +30,8 @@ The same function checks permreach's own advice. A suggested rule is shown only 
 
 ## Decisions
 
-- **Secrets are masked while loading.** `config.py` replaces credential values before anything else sees them, so no output format can leak one.
+- **Secrets are masked while loading.** `config.py` replaces credential values before anything else sees them, so every output format gets the masked text. Detection is a heuristic; `tests/test_masking.py` lists the forms it is held to. An argument list is masked once more as one command line, because `-p` means something only after `sshpass`.
+- **One headline.** `analyze` writes the title and the sentences under it, and every format prints those.
 - **No default location.** Without a named directory the program stops. It never consults the home directory variables.
 - **The report is the snapshot.** The JSON report has sorted keys, no timestamp and no absolute path, so `diff` needs no second format.
 - **Pure matching.** `rules.py` never touches the file system or asks the host for path rules. Windows and POSIX behaviour can both be tested on any machine.
