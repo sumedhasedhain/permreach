@@ -61,7 +61,7 @@ python -m permreach scan --home "$HOME" --project . --format html -o report.html
 
 ### Catch wider permissions in review
 
-Commit a snapshot of the project's own settings:
+Commit a snapshot of the project's settings. Make it in a fresh clone, because a scan of your working copy also includes your personal `.claude/settings.local.json`:
 
 ```
 python -m permreach scan --project . --platform posix --format json -o permissions.json
