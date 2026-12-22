@@ -29,6 +29,7 @@ p{margin:.4em 0;max-width:72ch}
 a{color:inherit;text-underline-offset:3px}
 a:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 code{font-family:var(--mono);font-size:.88em;overflow-wrap:anywhere}
+.option{white-space:nowrap}
 .soft{color:var(--soft)}
 .tally{display:flex;flex-wrap:wrap;gap:0 34px;margin:22px 0 0;padding:14px 0;border-block:2px solid var(--ink);
 list-style:none;font-family:var(--sign);font-size:1.05rem}
@@ -88,7 +89,8 @@ def _code(text: str) -> str:
 
 def _prose(text: str) -> str:
     """Escapes first, so only the backticks of a sentence become markup."""
-    return re.sub(r"`([^`]+)`", r"<code>\1</code>", escape(text))
+    text = re.sub(r"`(--?[a-z]{1,12})`", r'<code class="option">\1</code>', escape(text))
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
 
 
 def _reach(report: dict[str, Any]) -> str:
